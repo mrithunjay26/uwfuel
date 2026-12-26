@@ -30,7 +30,9 @@ Each student uses their own AI key, so an extra user costs me nothing and nobody
 
 ### Dining
 
-Browse today's menu by location, station, or category, with prices, calories, and estimated macros. Filter by diet, protein, or calories, then tap an item to log it. Open and closed times follow Pacific time wherever you load the app from.
+Browse today's menu by location, station, or category, with prices, calories, and estimated macros. Filter by diet, protein, or calories, then tap an item to log it. Pick a location to see its menus in order, with whatever is being served now at the top. Open and closed times follow Pacific time wherever you load the app from.
+
+If a dish comes with choices, such as a size, a rice, toppings, or a side from the same station, you pick them before you log it. The calories, price, and allergens include what you picked. UW doesn't publish calories for everything, so a total that is missing some shows as "≥ 930 cal".
 
 Items at venues that take online orders have a button that opens Dub Grub. If the scraper saved an `order_url` for the item, the button goes straight to it. Otherwise it opens the storefront and copies the item name for you to search.
 
@@ -104,11 +106,14 @@ src/
   lib/
     ai/                Cohere client
     db/                Paths, types, and write helpers
+    dietary/           Allergy and diet checks
     hooks/             Data hooks over Firebase
+    menu/              Menu parsing, dish choices, and totals
     nutrition/         Scan client and estimate checks
     offline/           Local cache and queued writes
     planner/           Meal plan generation
     workout/           Plans, schedule shifts, exercise notes
+tests/                 Unit tests for menus and dish choices
 ```
 
 ## Getting started
@@ -131,6 +136,7 @@ Fill in `.env.local`, open http://localhost:3000, and follow the setup guide in 
 | `npm run build` | Builds for production |
 | `npm run start` | Serves the production build |
 | `npm run lint` | Runs ESLint |
+| `npm test` | Runs the unit tests |
 
 ## Configuration
 
@@ -153,7 +159,7 @@ The camera needs HTTPS or `localhost`. Attaching photos works without it.
 
 ## How the planner stays on budget
 
-1. It loads today's menu with prices, calories, estimated macros, and open hours.
+1. It loads today's menu with prices, calories, estimated macros, and open hours. A dish with required choices counts at the cheapest way to order it.
 2. It sends Cohere your goal, diet, number of meals, budget cap, and that menu. The model may only pick listed items at their listed prices, and it should return fewer meals before it goes over the cap.
 3. The app adds up the plan again from the real prices and flags it if it is over.
 
