@@ -27,23 +27,57 @@ export function generatedDaysToWeek(days: AIWorkoutDay[]): WorkoutPlanDay[] {
   return week;
 }
 
-export function workoutDayForDate(days: WorkoutPlanDay[], dateKey: string): WorkoutPlanDay | null {
-  const [year, month, day] = dateKey.split("-").map(Number);
-  const date = new Date(year, (month || 1) - 1, day || 1);
-  const weekday = WEEKDAYS[(date.getDay() + 6) % 7];
-  return days.find((item) => item.weekday === weekday) ?? null;
+function asArray<T>(value: T[] | Record<string, T> | null | undefined): T[] {
+  if (Array.isArray(value)) return value.filter(Boolean);
+  return value && typeof value === "object" ? Object.values(value).filter(Boolean) : [];
+}
+
+export function readPlanDays(days: WorkoutPlanDay[] | Record<string, WorkoutPlanDay> | null | undefined): WorkoutPlanDay[] {
+  return asArray(days).map(({ optional_exercises, ...day }) => {
+    const optional = asArray(optional_exercises);
+    return {
+      ...day,
+      exercises: asArray(day.exercises),
+      ...(optional.length ? { optional_exercises: optional } : {}),
+    };
+  });
+}
+
+export function fullWeek(days: WorkoutPlanDay[]): WorkoutPlanDay[] {
+  const byDay = new Map(days.map((day) => [day.weekday, day]));
+  return emptyWorkoutWeek().map((blank) => {
+    const day = byDay.get(blank.weekday);
+    if (!day) return blank;
+    const { optional_exercises, ...rest } = day;
+    return {
+      ...rest,
+      exercises: day.exercises.map(cloneTemplateExercise),
+      ...(optional_exercises?.length ? { optional_exercises: optional_exercises.map(cloneTemplateExercise) } : {}),
+    };
+  });
 }
 
 export function cloneTemplateExercise(exercise: WorkoutLogExercise): WorkoutLogExercise {
   return { ...exercise, sets: (exercise.sets ?? []).map((set) => ({ ...set })) };
 }
 
+function toLoggerExercise(exercise: WorkoutLogExercise): WorkoutLogExercise {
+  const target = exercise.sets?.[0];
+  const targetText = exercise.sets?.length
+    ? `Target: ${exercise.sets.length} × ${target?.reps || "—"}${exercise.tip ? ` · ${exercise.tip}` : ""}`
+    : exercise.tip;
+  return { ...exercise, ...(targetText ? { tip: targetText } : {}), sets: [] };
+}
+
 export function loggerExercisesFromPlan(day: WorkoutPlanDay): WorkoutLogExercise[] {
-  return day.exercises.map((exercise) => {
-    const target = exercise.sets?.[0];
-    const targetText = exercise.sets?.length
-      ? `Target: ${exercise.sets.length} × ${target?.reps || "—"}${exercise.tip ? ` · ${exercise.tip}` : ""}`
-      : exercise.tip;
-    return { ...exercise, ...(targetText ? { tip: targetText } : {}), sets: [] };
-  });
+  return day.exercises.map(toLoggerExercise);
+}
+
+export function optionalLoggerExercises(day: WorkoutPlanDay | null): WorkoutLogExercise[] {
+  if (!day || day.is_rest) return [];
+  return (day.optional_exercises ?? []).map((exercise) => ({ ...toLoggerExercise(exercise), optional: true }));
+}
+
+export function planExercise(name: string): WorkoutLogExercise {
+  return { name, sets: Array.from({ length: 3 }, () => ({ weight: 0, reps: 10 })) };
 }

@@ -5,12 +5,8 @@ import { ref } from "firebase/database";
 import { onValue } from "@/lib/offline/db";
 import { PATHS } from "@/lib/db/paths";
 import { useUserDb } from "@/lib/hooks/useUserDb";
-import type { ActiveWorkoutPlan, WorkoutPlanDay } from "@/lib/db/types";
-
-function asArray<T>(value: T[] | Record<string, T> | null | undefined): T[] {
-  if (Array.isArray(value)) return value.filter(Boolean);
-  return value && typeof value === "object" ? Object.values(value).filter(Boolean) : [];
-}
+import { readPlanDays } from "@/lib/workout/plans";
+import type { ActiveWorkoutPlan } from "@/lib/db/types";
 
 export function useActiveWorkoutPlan(): ActiveWorkoutPlan | null {
   const handle = useUserDb();
@@ -23,7 +19,7 @@ export function useActiveWorkoutPlan(): ActiveWorkoutPlan | null {
       const next = snap.val() as ActiveWorkoutPlan;
       setPlan({
         ...next,
-        days: asArray<WorkoutPlanDay>(next.days).map((day) => ({ ...day, exercises: asArray(day.exercises) })),
+        days: readPlanDays(next.days),
       });
     });
   }, [handle]);

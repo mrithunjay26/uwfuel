@@ -18,6 +18,8 @@ import { diningStatus, type DiningStatus } from "@/lib/dining/status";
 import { locationHoursText, pacificWeekday } from "@/lib/dining/hours";
 import { useActivePlan } from "@/lib/hooks/useActivePlan";
 import { useActiveWorkoutPlan } from "@/lib/hooks/useActiveWorkoutPlan";
+import { useWorkoutScheduleOverrides } from "@/lib/hooks/useWorkoutScheduleOverrides";
+import { resolveWeek, weekdayIndex } from "@/lib/workout/schedule";
 import { useLiveLocation } from "@/lib/hooks/useLiveLocation";
 import { haversineMetres } from "@/lib/hooks/useGeolocation";
 import { useCustomize, readStoredCustomize } from "@/lib/customize/CustomizeContext";
@@ -79,6 +81,7 @@ export default function TodayPage() {
   const { timing } = useMealTiming();
   const dayOverrides = useDayOverrides(todayPacificKey());
   const workoutPlan = useActiveWorkoutPlan();
+  const scheduleOverrides = useWorkoutScheduleOverrides();
   const { customize, setCustomize } = useCustomize();
   const today = todayPacificKey();
   const navTop = customize.navPosition === "top";
@@ -135,8 +138,9 @@ export default function TodayPage() {
   }, []);
 
   const workoutDay = useMemo(
-    () => workoutPlan?.days?.find((d) => d.weekday === weekday) ?? null,
-    [workoutPlan, weekday],
+    () => resolveWeek(workoutPlan, scheduleOverrides, today)
+      .find((item) => weekdayIndex(item.date) === WEEKDAYS.findIndex((w) => w.v === weekday))?.day ?? null,
+    [workoutPlan, scheduleOverrides, today, weekday],
   );
 
   const events = useMemo(() => {

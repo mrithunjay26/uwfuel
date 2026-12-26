@@ -13,6 +13,7 @@ import type {
   ActiveWorkoutPlan,
   ActiveWorkoutTemplate,
   ClassSchedule,
+  ExerciseNote,
   FoodExpense,
   FoodLogEntry,
   InventoryFood,
@@ -31,8 +32,10 @@ import type {
   WorkoutLog,
   WorkoutLogExercise,
   WorkoutPlan,
+  WorkoutPlanDay,
   WorkoutScheduleOverride,
 } from "@/lib/db/types";
+import { exerciseNoteKey } from "@/lib/workout/notes";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -157,13 +160,42 @@ export async function saveReadinessCheck(
   await set(ref(db, PATHS.readiness(uid, dateKey)), { ...check, date: dateKey, updated_at: nowIso() } satisfies ReadinessCheck);
 }
 
-export async function saveWorkoutScheduleOverride(
+export async function patchWorkoutSchedule(
   db: Database,
   uid: string,
-  dateKey: string,
-  override: Omit<WorkoutScheduleOverride, "date" | "updated_at">,
+  patch: Record<string, WorkoutScheduleOverride | null>,
 ): Promise<void> {
-  await set(ref(db, PATHS.workoutScheduleOverride(uid, dateKey)), { ...override, date: dateKey, updated_at: nowIso() } satisfies WorkoutScheduleOverride);
+  if (Object.keys(patch).length === 0) return;
+  await update(ref(db, PATHS.workoutScheduleOverrides(uid)), patch);
+}
+
+export async function saveExerciseNote(
+  db: Database,
+  uid: string,
+  name: string,
+  setup: string,
+  form: string,
+): Promise<void> {
+  const target = ref(db, PATHS.exerciseNote(uid, exerciseNoteKey(name)));
+  const cleanSetup = setup.trim().slice(0, 500);
+  const cleanForm = form.trim().slice(0, 1000);
+  if (!cleanSetup && !cleanForm) { await remove(target); return; }
+  await set(target, {
+    name,
+    ...(cleanSetup ? { setup: cleanSetup } : {}),
+    ...(cleanForm ? { form: cleanForm } : {}),
+    updated_at: nowIso(),
+  } satisfies ExerciseNote);
+}
+
+export async function saveActivePlanDays(
+  db: Database,
+  uid: string,
+  planId: string,
+  days: WorkoutPlanDay[],
+): Promise<void> {
+  await update(ref(db, PATHS.activeWorkout(uid)), { days });
+  await update(ref(db, PATHS.workoutPlan(uid, planId)), { days, updated_at: nowIso() });
 }
 
 export async function updateLogEntry(

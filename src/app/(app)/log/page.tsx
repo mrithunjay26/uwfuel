@@ -9,11 +9,13 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CalendarRange,
   ClipboardList,
   Dumbbell,
   History,
   Lightbulb,
   Minus,
+  NotebookPen,
   Plus,
   Repeat,
   Search,
@@ -34,15 +36,20 @@ import { useFirebaseExercises } from "@/lib/hooks/useFirebaseExercises";
 import { useActiveWorkoutTemplate } from "@/lib/hooks/useActiveWorkoutTemplate";
 import { useActiveWorkoutPlan } from "@/lib/hooks/useActiveWorkoutPlan";
 import { useWorkoutScheduleOverrides } from "@/lib/hooks/useWorkoutScheduleOverrides";
+import { useExerciseNotes } from "@/lib/hooks/useExerciseNotes";
+import { ExerciseNotes } from "@/components/app/ExerciseNotes";
+import { ExerciseQuickPicker } from "@/components/app/ExerciseQuickPicker";
+import { TrainingDaySheet } from "@/components/app/TrainingDaySheet";
 import { useCustomize } from "@/lib/customize/CustomizeContext";
-import { logWorkout, updateWorkoutLog, deleteWorkoutLog, clearActiveWorkoutTemplate, saveWorkoutScheduleOverride } from "@/lib/db/userDb";
+import { logWorkout, updateWorkoutLog, deleteWorkoutLog, clearActiveWorkoutTemplate, patchWorkoutSchedule, saveActivePlanDays } from "@/lib/db/userDb";
 import { todayPacificKey } from "@/lib/firebase/dining";
 import { bodyPartFromName, resolveBodyPart, colorForBodyPart, BODY_PART_COLORS, BODY_PARTS } from "@/lib/workout/bodyParts";
 import { buildExerciseStats, searchExercises, relDaysLabel as relDays } from "@/lib/workout/exerciseSearch";
-import { loggerExercisesFromPlan, workoutDayForDate } from "@/lib/workout/plans";
+import { fullWeek, loggerExercisesFromPlan, optionalLoggerExercises, planExercise } from "@/lib/workout/plans";
+import { addDays, applyPatch, mergeLoggedWithDay, resolveWeek, resolveWorkoutDay, shiftPatch, type OverridePatch, type ScheduleOverrides } from "@/lib/workout/schedule";
 import { haptic } from "@/lib/utils/haptics";
 import { computePrIndex, countPrs, prKey, PR_LABEL, type PrKind } from "@/lib/workout/prs";
-import type { ExerciseType, LoggedSet, WorkoutLogExercise, WorkoutLogItem, WorkoutPlanDay } from "@/lib/db/types";
+import type { ActiveWorkoutPlan, ExerciseNote, ExerciseType, LoggedSet, WorkoutLogExercise, WorkoutLogItem, WorkoutPlanDay } from "@/lib/db/types";
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const WEEKDAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
@@ -57,11 +64,6 @@ function workoutDateLabel(dateKey: string): string {
   return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 }
 
-function shiftDate(key: string, delta: number) {
-  const [y, m, d] = key.split("-").map(Number);
-  const dt = new Date(y, m - 1, d); dt.setDate(dt.getDate() + delta);
-  return dateKey(dt.getFullYear(), dt.getMonth(), dt.getDate());
-}
 function monthGrid(y: number, m0: number): (number | null)[] {
   const start = new Date(y, m0, 1).getDay();
   const days = new Date(y, m0 + 1, 0).getDate();
@@ -93,14 +95,10 @@ export default function WorkoutLogPage() {
   const [selectedDate, setSelectedDate] = useState(today);
   const [focusExercise, setFocusExercise] = useState<string | null>(null);
   const [recordsExercise, setRecordsExercise] = useState<string | null>(null);
-  const scheduledDay = useMemo(() => {
-    const incoming = Object.values(scheduleOverrides).find((item) => item.action === "move" && item.moved_to === selectedDate && item.day);
-    if (incoming?.day) return incoming.day;
-    const exact = scheduleOverrides[selectedDate];
-    if (exact?.action === "replace" && exact.day) return exact.day;
-    if (exact?.action === "skip" || exact?.action === "move") return { weekday: workoutDayForDate(activePlan?.days ?? [], selectedDate)?.weekday ?? "monday", label: "Rest", is_rest: true, exercises: [] } as WorkoutPlanDay;
-    return activePlan ? workoutDayForDate(activePlan.days, selectedDate) : null;
-  }, [activePlan, selectedDate, scheduleOverrides]);
+  const scheduledDay = useMemo(
+    () => resolveWorkoutDay(activePlan, scheduleOverrides, selectedDate)?.day ?? null,
+    [activePlan, selectedDate, scheduleOverrides],
+  );
 
   const logsByDate = useMemo(() => {
     const map: Record<string, WorkoutLogItem[]> = {};
@@ -167,12 +165,8 @@ export default function WorkoutLogPage() {
             today={today}
             template={template}
             scheduledDay={scheduledDay}
-            scheduleTitle={activePlan?.title ?? null}
-            onMoveScheduled={async (day) => {
-              if (!handle) return;
-              await saveWorkoutScheduleOverride(handle.db, handle.uid, selectedDate, { action: "move", moved_to: shiftDate(selectedDate, 1), day });
-              setSelectedDate(shiftDate(selectedDate, 1));
-            }}
+            activePlan={activePlan}
+            overrides={scheduleOverrides}
             focusExercise={focusExercise}
             onConsumeFocus={() => setFocusExercise(null)}
             onChangeDate={setSelectedDate}
@@ -186,6 +180,7 @@ export default function WorkoutLogPage() {
             prIndex={prIndex}
             today={today}
             selectedDate={selectedDate}
+            planned={scheduledDay}
             onSelectDate={(d) => setSelectedDate(d)}
             onOpenDate={(d) => { setSelectedDate(d); setFocusExercise(null); setTab("today"); }}
             onOpenExercise={(d, name) => { setSelectedDate(d); setFocusExercise(name); setTab("today"); }}
@@ -200,7 +195,7 @@ export default function WorkoutLogPage() {
 }
 
 function TodayTab({
-  date, existing, allLogs, loading, directory, muscleByName, today, template, scheduledDay, scheduleTitle, onMoveScheduled, focusExercise, onConsumeFocus, onChangeDate, onViewRecords,
+  date, existing, allLogs, loading, directory, muscleByName, today, template, scheduledDay, activePlan, overrides, focusExercise, onConsumeFocus, onChangeDate, onViewRecords,
 }: {
   date: string;
   existing?: WorkoutLogItem;
@@ -211,8 +206,8 @@ function TodayTab({
   today: string;
   template: { title: string; exercises: WorkoutLogExercise[] } | null;
   scheduledDay: WorkoutPlanDay | null;
-  scheduleTitle: string | null;
-  onMoveScheduled: (day: WorkoutPlanDay) => void;
+  activePlan: ActiveWorkoutPlan | null;
+  overrides: ScheduleOverrides;
   onViewRecords: (name: string) => void;
   focusExercise: string | null;
   onConsumeFocus: () => void;
@@ -220,14 +215,19 @@ function TodayTab({
 }) {
   const handle = useUserDb();
   const { customize } = useCustomize();
+  const { noteFor, saveNote } = useExerciseNotes();
   const scheduledSeed = scheduledDay && !scheduledDay.is_rest ? loggerExercisesFromPlan(scheduledDay) : [];
   const [logId, setLogId] = useState<string | null>(existing?.id ?? null);
   const [exercises, setExercises] = useState<WorkoutLogExercise[]>(existing ? clone(existing.exercises) : scheduledSeed);
   const [openEx, setOpenEx] = useState<number | null>(null);
   const [showPicker, setShowPicker] = useState(false);
+  const [showDaySheet, setShowDaySheet] = useState(false);
+  const [addingOptional, setAddingOptional] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [pickerSearch, setPickerSearch] = useState("");
   const [customMuscle, setCustomMuscle] = useState<string | null>(null);
   const [customType, setCustomType] = useState<ExerciseType>("weighted");
+  const seedKey = scheduledDay ? JSON.stringify([scheduledDay.weekday, scheduledDay.label, scheduledDay.is_rest, scheduledDay.exercises]) : "";
   const entryRefs = useRef<(HTMLDivElement | null)[]>([]);
   const focusActive = customize.workoutCardMode === "focus" && customize.autoFocusMode && openEx !== null;
 
@@ -244,10 +244,10 @@ function TodayTab({
       setLogId(existing.id);
       return;
     }
-    if (logId === null && exercises.length === 0) {
+    if (logId === null) {
       setExercises(scheduledDay && !scheduledDay.is_rest ? loggerExercisesFromPlan(scheduledDay) : []);
     }
-  }, [date, existing?.id, scheduledDay?.weekday, scheduledDay?.label]);
+  }, [date, existing?.id, seedKey]);
 
   function priorMax(name: string): number {
     let maxWeight = 0;
@@ -276,6 +276,7 @@ function TodayTab({
         ...(muscle ? { muscle } : {}),
         ...(ex.type ? { type: ex.type } : {}),
         ...(ex.tip ? { tip: ex.tip } : {}),
+        ...(ex.optional ? { optional: true } : {}),
         sets,
       };
     });
@@ -301,16 +302,16 @@ function TodayTab({
     onConsumeFocus();
   }, [focusExercise]);
 
-  async function persist(next: WorkoutLogExercise[]) {
+  async function persist(next: WorkoutLogExercise[], title?: string) {
     const flagged = normalizeExercises(next);
     setExercises(flagged);
     if (!handle) return;
     try {
       if (logId) {
         if (flagged.length === 0) { await deleteWorkoutLog(handle.db, handle.uid, logId); setLogId(null); }
-        else await updateWorkoutLog(handle.db, handle.uid, logId, { exercises: flagged });
+        else await updateWorkoutLog(handle.db, handle.uid, logId, { exercises: flagged, ...(title ? { title } : {}) });
       } else if (flagged.length > 0) {
-        const id = await logWorkout(handle.db, handle.uid, { date, title: scheduledDay?.label || "Workout", exercises: flagged, source: scheduledDay ? "library" : "manual" });
+        const id = await logWorkout(handle.db, handle.uid, { date, title: (!scheduledDay?.is_rest && scheduledDay?.label) || "Workout", exercises: flagged, source: scheduledDay ? "library" : "manual" });
         setLogId(id);
       }
     } catch {}
@@ -327,6 +328,50 @@ function TodayTab({
     setPickerSearch("");
     setCustomMuscle(null);
     setCustomType("weighted");
+  }
+
+  async function applySchedule(patch: OverridePatch) {
+    if (!handle || !activePlan) throw new Error("No active plan.");
+    await patchWorkoutSchedule(handle.db, handle.uid, patch);
+    if (!logId) return;
+    const next = resolveWorkoutDay(activePlan, applyPatch(overrides, patch), date)?.day;
+    if (!next || (next.weekday === scheduledDay?.weekday && next.is_rest === scheduledDay?.is_rest)) return;
+    setOpenEx(null);
+    await persist(mergeLoggedWithDay(exercises, next), next.is_rest ? undefined : next.label);
+  }
+
+  async function moveToTomorrow() {
+    if (!activePlan) return;
+    setScheduleError(null);
+    try {
+      await applySchedule(shiftPatch(activePlan, overrides, date, "rest", "week"));
+    } catch {
+      setScheduleError("Couldn't move this workout. Check your connection and try again.");
+    }
+  }
+
+  async function saveOptional(update: (items: WorkoutLogExercise[]) => WorkoutLogExercise[]) {
+    if (!handle || !activePlan || !scheduledDay) return;
+    setScheduleError(null);
+    const days = fullWeek(fullWeek(activePlan.days).map((day) => (
+      day.weekday === scheduledDay.weekday ? { ...day, optional_exercises: update(day.optional_exercises ?? []) } : day
+    )));
+    try {
+      await saveActivePlanDays(handle.db, handle.uid, activePlan.plan_id, days);
+    } catch {
+      setScheduleError("Couldn't save your optional exercises. Try again.");
+    }
+  }
+
+  function addOptional(name: string) {
+    setAddingOptional(false);
+    void saveOptional((items) => (items.some((item) => norm(item.name) === norm(name)) ? items : [...items, planExercise(name)]));
+  }
+
+  function startOptional(exercise: WorkoutLogExercise) {
+    const next = [...exercises, exercise];
+    void persist(next);
+    setOpenEx(next.length - 1);
   }
 
   function prevSetsFor(name: string): LoggedSet[] {
@@ -367,6 +412,32 @@ function TodayTab({
     return q.length > 0 && !directory.some((n) => n.toLowerCase() === q);
   }, [pickerSearch, directory]);
 
+  const week = useMemo(() => resolveWeek(activePlan, overrides, date), [activePlan, overrides, date]);
+  const trainingDay = activePlan && scheduledDay && !scheduledDay.is_rest ? scheduledDay : null;
+  const optionalLeft = optionalLoggerExercises(trainingDay)
+    .filter((item) => !exercises.some((ex) => norm(ex.name) === norm(item.name)));
+  const showOptional = Boolean(trainingDay) || exercises.some((ex) => ex.optional);
+
+  const renderEntry = (ex: WorkoutLogExercise, i: number) => (focusActive && openEx !== i ? null : (
+    <div key={i} ref={(el) => { entryRefs.current[i] = el; }}>
+      <ExerciseEntry
+        exercise={ex}
+        prKinds={(ex.sets ?? []).map((_, si) => draftPrs(i, si))}
+        priorMax={priorMax(ex.name)}
+        prevSets={prevSetsFor(ex.name)}
+        note={noteFor(ex.name)}
+        onSaveNote={(setup, form) => saveNote(ex.name, setup, form)}
+        open={openEx === i}
+        onToggle={() => { if (openEx !== i) haptic("medium"); setOpenEx(openEx === i ? null : i); }}
+        onRemove={() => removeExercise(i)}
+        onSets={(sets) => setSets(i, sets)}
+        onViewRecords={() => onViewRecords(ex.name)}
+        dense={customize.workoutCardMode === "notebook"}
+        restAlerts={customize.restAlerts}
+      />
+    </div>
+  ));
+
   const totalVolume = exercises.reduce((s, ex) => s + exVolume(ex), 0);
 
   return (
@@ -374,23 +445,61 @@ function TodayTab({
       {focusActive && <button onClick={() => setOpenEx(null)} className="press sticky top-2 z-20 mx-auto flex items-center gap-2 rounded-full bg-accent px-4 py-2 text-[12px] font-bold text-accent-contrast shadow-[var(--shadow-fab)]"><X className="size-3.5" /> Exit focus</button>}
 
       <div className="workout-date-switcher glass-panel flex items-center justify-between rounded-[16px] px-2 py-2">
-        <button onClick={() => onChangeDate(shiftDate(date, -1))} className="press grid size-9 place-items-center rounded-full text-ink-soft"><ChevronLeft className="size-5" /></button>
+        <button onClick={() => onChangeDate(addDays(date, -1))} className="press grid size-9 place-items-center rounded-full text-ink-soft"><ChevronLeft className="size-5" /></button>
         <div className="text-center">
           <p className="font-display text-[15px] font-extrabold text-ink">{date === today ? "Today" : prettyDate(date, { weekday: "short", month: "short", day: "numeric" })}</p>
           {totalVolume > 0 && <p className="text-[11px] text-ink-soft">{totalVolume.toLocaleString()} lb volume</p>}
         </div>
-        <button onClick={() => onChangeDate(shiftDate(date, 1))} className="press grid size-9 place-items-center rounded-full text-ink-soft"><ChevronRight className="size-5" /></button>
+        <button onClick={() => onChangeDate(addDays(date, 1))} className="press grid size-9 place-items-center rounded-full text-ink-soft"><ChevronRight className="size-5" /></button>
       </div>
 
       {scheduledDay && (
-        <div className={`workout-supporting-card flex items-center gap-3 rounded-[16px] border px-4 py-3 ${scheduledDay.is_rest ? "border-line bg-surface-2/70" : "border-accent/25 bg-accent-soft/50"}`}>
-          <Calendar className={`size-4 shrink-0 ${scheduledDay.is_rest ? "text-ink-faint" : "text-accent"}`} />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-bold text-ink">{scheduledDay.is_rest ? "Rest & recover" : scheduledDay.label}</p>
-            <p className="truncate text-[11px] text-ink-soft">{scheduleTitle} · {scheduledDay.is_rest ? "No workout scheduled" : `${scheduledDay.exercises.length} exercises prefilled`}</p>
+        <div className={`workout-supporting-card rounded-[16px] border px-4 py-3 ${scheduledDay.is_rest ? "border-line bg-surface-2/70" : "border-accent/25 bg-accent-soft/50"}`}>
+          <div className="flex items-center gap-3">
+            <Calendar className={`size-4 shrink-0 ${scheduledDay.is_rest ? "text-ink-faint" : "text-accent"}`} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13px] font-bold text-ink">{scheduledDay.is_rest ? "Rest & recover" : scheduledDay.label}</p>
+              <p className="truncate text-[11px] text-ink-soft">{activePlan ? `${activePlan.title} · ` : ""}{scheduledDay.is_rest ? "No workout scheduled" : `${scheduledDay.exercises.length} exercises${scheduledDay.optional_exercises?.length ? ` + ${scheduledDay.optional_exercises.length} optional` : ""}`}</p>
+            </div>
+            {!scheduledDay.is_rest && <button onClick={resetToSchedule} className="press shrink-0 rounded-full bg-surface px-2.5 py-1.5 text-[10px] font-bold text-ink-soft">Reset</button>}
           </div>
-          {!scheduledDay.is_rest && <span className="flex shrink-0 gap-1"><button onClick={() => onMoveScheduled(scheduledDay)} className="press rounded-full bg-surface px-2.5 py-1.5 text-[10px] font-bold text-ink-soft">Tomorrow</button><button onClick={resetToSchedule} className="press rounded-full bg-accent px-2.5 py-1.5 text-[10px] font-bold text-accent-contrast">Reset</button></span>}
+          {activePlan && (
+            <>
+              <div className="mt-3 grid grid-cols-7 gap-1">
+                {week.map((item) => (
+                  <button
+                    key={item.date}
+                    onClick={() => onChangeDate(item.date)}
+                    aria-label={`${prettyDate(item.date, { weekday: "long" })}: ${item.day.is_rest ? "Rest" : item.day.label}`}
+                    aria-current={item.date === date ? "date" : undefined}
+                    className={`press min-w-0 rounded-[10px] px-1 py-1.5 text-center ${item.date === date ? "bg-accent text-accent-contrast" : item.shifted ? "bg-surface text-ink ring-1 ring-accent/50" : "bg-surface/70 text-ink-soft"}`}
+                  >
+                    <span className="block text-[9px] font-bold opacity-75">{prettyDate(item.date, { weekday: "short" })}</span>
+                    <span className="block truncate text-[10px] font-bold">{item.day.is_rest ? "Rest" : item.day.label}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2.5 flex gap-2">
+                <button onClick={() => setShowDaySheet(true)} className="press flex flex-1 items-center justify-center gap-1.5 rounded-full bg-accent px-3 py-2 text-[11px] font-bold text-accent-contrast"><CalendarRange className="size-3.5" /> {scheduledDay.is_rest ? "Train instead" : "Change day"}</button>
+                {!scheduledDay.is_rest && <button onClick={() => void moveToTomorrow()} className="press flex-1 rounded-full bg-surface px-3 py-2 text-[11px] font-bold text-ink-soft">{date === today ? "Do it tomorrow" : "Do it next day"}</button>}
+              </div>
+            </>
+          )}
+          {scheduleError && <p role="alert" className="mt-2 text-[11px] font-semibold text-danger">{scheduleError}</p>}
         </div>
+      )}
+
+      {showDaySheet && activePlan && scheduledDay && (
+        <TrainingDaySheet
+          date={date}
+          dateLabel={prettyDate(date, { weekday: "long", month: "short", day: "numeric" })}
+          today={today}
+          plan={activePlan}
+          overrides={overrides}
+          current={scheduledDay}
+          onApply={applySchedule}
+          onClose={() => setShowDaySheet(false)}
+        />
       )}
 
       {template && (
@@ -405,23 +514,7 @@ function TodayTab({
         </div>
       )}
 
-      {exercises.map((ex, i) => (focusActive && openEx !== i ? null : (
-        <div key={i} ref={(el) => { entryRefs.current[i] = el; }}>
-          <ExerciseEntry
-            exercise={ex}
-            prKinds={(ex.sets ?? []).map((_, si) => draftPrs(i, si))}
-            priorMax={priorMax(ex.name)}
-            prevSets={prevSetsFor(ex.name)}
-            open={openEx === i}
-            onToggle={() => { if (openEx !== i) haptic("medium"); setOpenEx(openEx === i ? null : i); }}
-            onRemove={() => removeExercise(i)}
-            onSets={(sets) => setSets(i, sets)}
-            onViewRecords={() => onViewRecords(ex.name)}
-            dense={customize.workoutCardMode === "notebook"}
-            restAlerts={customize.restAlerts}
-          />
-        </div>
-      )))}
+      {exercises.map((ex, i) => (ex.optional ? null : renderEntry(ex, i)))}
 
       {showPicker ? (
         <section className="glass-panel rounded-[18px] p-3.5">
@@ -522,6 +615,36 @@ function TodayTab({
           </p>
         </div>
       )}
+
+      {showOptional && focusActive && exercises.map((ex, i) => (ex.optional ? renderEntry(ex, i) : null))}
+      {showOptional && !focusActive && (
+        <section className="mt-2 flex flex-col gap-2.5 rounded-[20px] border border-dashed border-line-strong p-3">
+          <div className="px-1">
+            <h2 className="font-display text-[14px] font-extrabold text-ink">Optional{trainingDay ? ` for ${trainingDay.label}` : ""}</h2>
+            <p className="text-[11px] text-ink-soft">Extra work for when you have the time or energy.</p>
+          </div>
+          {exercises.map((ex, i) => (ex.optional ? renderEntry(ex, i) : null))}
+          {optionalLeft.map((ex) => (
+            <div key={ex.name} className="flex items-center gap-2 rounded-[14px] bg-surface-2/70 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-semibold text-ink-soft">{ex.name}</p>
+                <p className="truncate text-[11px] text-ink-faint">{noteFor(ex.name)?.setup ?? ex.tip}</p>
+              </div>
+              <button onClick={() => startOptional(ex)} className="press shrink-0 rounded-full bg-accent-soft px-3 py-1.5 text-[11px] font-bold text-accent-ink">Do it</button>
+              <button onClick={() => void saveOptional((items) => items.filter((item) => norm(item.name) !== norm(ex.name)))} aria-label={`Remove ${ex.name} from optional exercises`} className="grid size-7 shrink-0 place-items-center rounded-full text-ink-faint hover:text-danger"><X className="size-3.5" /></button>
+            </div>
+          ))}
+          {trainingDay && (addingOptional ? (
+            <div>
+              <ExerciseQuickPicker directory={directory} stats={exerciseStats} today={today} onAdd={addOptional} placeholder="Add an optional exercise…" />
+              <p className="mt-1.5 px-1 text-[10px] text-ink-soft">Saved to {trainingDay.label} in your plan, so it&apos;s here every time that day comes up.</p>
+              <button onClick={() => setAddingOptional(false)} className="mt-1 w-full py-1 text-[12px] font-semibold text-ink-soft">Close</button>
+            </div>
+          ) : (
+            <button onClick={() => setAddingOptional(true)} className="press flex w-full items-center justify-center gap-1.5 rounded-[14px] py-2.5 text-[12px] font-bold text-accent-ink"><Plus className="size-3.5" /> Add optional exercise</button>
+          ))}
+        </section>
+      )}
     </div>
   );
 }
@@ -543,12 +666,14 @@ function fmtSet(s: LoggedSet, type: ExerciseType): string {
 }
 
 function ExerciseEntry({
-  exercise, prKinds, priorMax, prevSets, open, onToggle, onRemove, onSets, onViewRecords, dense, restAlerts,
+  exercise, prKinds, priorMax, prevSets, note, onSaveNote, open, onToggle, onRemove, onSets, onViewRecords, dense, restAlerts,
 }: {
   exercise: WorkoutLogExercise;
   prKinds: (PrKind | null)[];
   priorMax: number;
   prevSets: LoggedSet[];
+  note: ExerciseNote | null;
+  onSaveNote: (setup: string, form: string) => Promise<void>;
   open: boolean;
   onToggle: () => void;
   onRemove: () => void;
@@ -629,9 +754,11 @@ function ExerciseEntry({
             <span className="truncate">{exercise.name}</span>
             {exercise.muscle && <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-accent-ink">{exercise.muscle}</span>}
             {type !== "weighted" && <span className="shrink-0 rounded-full bg-surface-3 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-ink-soft">{type === "cardio" ? "Cardio" : "BW"}</span>}
+            {exercise.optional && <span className="shrink-0 rounded-full border border-dashed border-line-strong px-1.5 py-0.5 text-[9px] font-bold text-ink-soft">Optional</span>}
             {hasPR && <Trophy className="size-3.5 shrink-0 text-warning" />}
           </span>
-          <span className="text-[11px] text-ink-soft">{summary}</span>
+          <span className="block text-[11px] text-ink-soft">{summary}</span>
+          {!expanded && note && <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-faint"><NotebookPen className="size-3 shrink-0" /><span className="truncate">{note.setup ?? note.form}</span></span>}
         </span>
         {!dense && (open ? <ChevronUp className="size-4 text-ink-faint" /> : <ChevronDown className="size-4 text-ink-faint" />)}
       </button>
@@ -648,6 +775,7 @@ function ExerciseEntry({
 
       {expanded && (
         <div className="border-t border-line px-4 pb-4 pt-3">
+          <ExerciseNotes name={exercise.name} note={note} onSave={onSaveNote} />
           {exercise.tip && (
             <div className="mb-2.5">
               <button onClick={() => setShowTip((s) => !s)} className="flex w-full items-center justify-between rounded-[10px] bg-accent-soft/50 px-3 py-1.5 text-left">
@@ -698,7 +826,7 @@ function ExerciseEntry({
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             maxLength={120}
-            placeholder="Add a note (rest, spotter, machine setting…)"
+            placeholder="Note for this set (spotter, drop set…)"
             className="mt-2.5 w-full rounded-[10px] border border-line bg-surface px-3 py-2 text-[12px] text-ink outline-none focus:border-accent"
           />
 
@@ -807,13 +935,14 @@ function Stat({ icon, label, value, unit }: { icon: React.ReactNode; label: stri
 }
 
 function CalendarTab({
-  logsByDate, logs, prIndex, today, selectedDate, onSelectDate, onOpenDate, onOpenExercise, onDelete,
+  logsByDate, logs, prIndex, today, selectedDate, planned, onSelectDate, onOpenDate, onOpenExercise, onDelete,
 }: {
   logsByDate: Record<string, WorkoutLogItem[]>;
   logs: WorkoutLogItem[];
   prIndex: Map<string, PrKind>;
   today: string;
   selectedDate: string;
+  planned: WorkoutPlanDay | null;
   onSelectDate: (d: string) => void;
   onOpenDate: (d: string) => void;
   onOpenExercise: (d: string, name: string) => void;
@@ -882,7 +1011,7 @@ function CalendarTab({
         {dayLogs.length === 0 ? (
           <button onClick={() => onOpenDate(selectedDate)} className="press glass-panel w-full rounded-[18px] px-6 py-8 text-center">
             <span className="text-3xl">🗓️</span>
-            <p className="mt-2 text-[13px] font-semibold text-ink">No workout logged</p>
+            <p className="mt-2 text-[13px] font-semibold text-ink">{planned ? (planned.is_rest ? "Rest day" : `${planned.label} planned`) : "No workout logged"}</p>
             <p className="text-[11px] text-ink-soft">Tap to start one for this day</p>
           </button>
         ) : dayLogs.map((log) => (
@@ -902,6 +1031,7 @@ function CalendarTab({
                     <p className="flex items-center gap-1.5 text-[13px] font-bold text-ink">
                       <span className="truncate">{ex.name}</span>
                       {ex.muscle && <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-0.5 text-[9px] font-bold uppercase text-accent-ink">{ex.muscle}</span>}
+                      {ex.optional && <span className="shrink-0 rounded-full border border-dashed border-line-strong px-1.5 py-0.5 text-[9px] font-bold text-ink-soft">Optional</span>}
                       {ex.sets.some((_, si) => prIndex.has(prKey(log.id, xi, si))) && <Trophy className="size-3.5 shrink-0 text-warning" />}
                     </p>
                     <div className="mt-0.5 flex flex-wrap gap-1.5">
@@ -1122,7 +1252,7 @@ function ChartsTab({ logs, prIndex, muscleByName, today }: { logs: WorkoutLogIte
   const cutoff = useMemo(() => {
     if (range === "all") return "0000-00-00";
     const days = range === "year" ? 365 : range === "month" ? 31 : 7;
-    return shiftDate(today, -days);
+    return addDays(today, -days);
   }, [range, today]);
 
   const segments = useMemo(() => {

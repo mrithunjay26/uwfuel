@@ -59,6 +59,9 @@ export const PATHS = {
 
   exerciseLibrary: (uid: string) => `users/${uid}/exercise_library`,
 
+  exerciseNotes: (uid: string) => `users/${uid}/exercise_notes`,
+  exerciseNote: (uid: string, key: string) => `users/${uid}/exercise_notes/${key}`,
+
   workoutLogs: (uid: string) => `users/${uid}/workout_logs`,
 
   workoutTemplates: (uid: string) => `users/${uid}/workout_templates`,

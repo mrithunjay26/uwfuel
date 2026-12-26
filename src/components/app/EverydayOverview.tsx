@@ -19,7 +19,8 @@ import { isHomeSectionVisible } from "@/lib/customize/homeSections";
 import { filterSafeCandidates } from "@/lib/dietary/safety";
 import { mergeClassSchedules, parseIcsSchedule } from "@/lib/schedule/ics";
 import { saveClassSchedule, saveFoodExpense, setOnboardingChecklistHidden } from "@/lib/db/userDb";
-import { workoutDayForDate } from "@/lib/workout/plans";
+import { useWorkoutScheduleOverrides } from "@/lib/hooks/useWorkoutScheduleOverrides";
+import { resolveWorkoutDay } from "@/lib/workout/schedule";
 import type { FoodExpenseCategory, FoodFundingSource } from "@/lib/db/types";
 
 export function EverydayOverview({ today }: { today: string }) {
@@ -30,6 +31,7 @@ export function EverydayOverview({ today }: { today: string }) {
   const { expenses } = useFoodExpenses();
   const { schedule, todayStops } = useClassSchedule();
   const activeWorkout = useActiveWorkoutPlan();
+  const scheduleOverrides = useWorkoutScheduleOverrides();
   const readiness = useReadiness(today);
   const { items: menu } = useFlatMenu(Boolean(setup));
   const { profile: goal } = useUserProfile();
@@ -41,7 +43,7 @@ export function EverydayOverview({ today }: { today: string }) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const budget = useMemo(() => computeBudgetSnapshot(setup, expenses, today), [setup, expenses, today]);
-  const workoutDay = useMemo(() => activeWorkout ? workoutDayForDate(activeWorkout.days, today) : null, [activeWorkout, today]);
+  const workoutDay = useMemo(() => resolveWorkoutDay(activeWorkout, scheduleOverrides, today)?.day ?? null, [activeWorkout, scheduleOverrides, today]);
   const safeMenu = useMemo(() => filterSafeCandidates(menu, setup?.dietary ?? null), [menu, setup]);
   const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
   const agenda = useMemo(() => buildDailyAgenda({ nowMinutes, classes: todayStops, menu: safeMenu, budget, workout: workoutDay, readiness }), [nowMinutes, todayStops, safeMenu, budget, workoutDay, readiness]);

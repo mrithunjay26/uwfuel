@@ -23,13 +23,18 @@ function normalizeExercise(raw: unknown): WorkoutLogExercise {
   const sets: LoggedSet[] = toList<Record<string, unknown>>(ex.sets).map((s) => ({
     weight: Number(s?.weight ?? 0) || 0,
     reps: Number(s?.reps ?? 0) || 0,
+    ...(Number(s?.distance) > 0 ? { distance: Number(s.distance) } : {}),
+    ...(Number(s?.duration_sec) > 0 ? { duration_sec: Number(s.duration_sec) } : {}),
+    ...(s?.comment ? { comment: String(s.comment) } : {}),
     ...(s?.is_pr ? { is_pr: true } : {}),
   }));
   return {
     name: String(ex.name ?? "Exercise"),
     ...(ex.exercise_id ? { exercise_id: String(ex.exercise_id) } : {}),
     ...(ex.muscle ? { muscle: String(ex.muscle) } : {}),
+    ...(ex.type === "bodyweight" || ex.type === "cardio" ? { type: ex.type } : {}),
     ...(ex.tip ? { tip: String(ex.tip) } : {}),
+    ...(ex.optional ? { optional: true } : {}),
     sets,
   };
 }

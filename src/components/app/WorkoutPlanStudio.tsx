@@ -1,30 +1,23 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CalendarCheck2, Check, ChevronDown, ChevronUp, History, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { CalendarCheck2, Check, ChevronDown, ChevronUp, History, Save, Trash2, X } from "lucide-react";
 import { clearActiveWorkoutPlan, deleteWorkoutPlan, setActiveWorkoutPlan, updateWorkoutPlan } from "@/lib/db/userDb";
 import { useActiveWorkoutPlan } from "@/lib/hooks/useActiveWorkoutPlan";
 import { useUserDb } from "@/lib/hooks/useUserDb";
 import { useWorkoutPlans } from "@/lib/hooks/useWorkoutPlans";
 import { useWorkoutLogs } from "@/lib/hooks/useWorkoutLogs";
 import { todayPacificKey } from "@/lib/firebase/dining";
-import { buildExerciseStats, searchExercises, relDaysLabel, type ExStat } from "@/lib/workout/exerciseSearch";
+import { buildExerciseStats } from "@/lib/workout/exerciseSearch";
+import { ExerciseQuickPicker } from "@/components/app/ExerciseQuickPicker";
 import type { WorkoutLogExercise, WorkoutPlan, WorkoutPlanDay, WorkoutPlanItem } from "@/lib/db/types";
-import { WEEKDAYS, WEEKDAY_LABELS, cloneTemplateExercise } from "@/lib/workout/plans";
-
-function normalizeDays(days: WorkoutPlanDay[]): WorkoutPlanDay[] {
-  const byDay = new Map(days.map((day) => [day.weekday, day]));
-  return WEEKDAYS.map((weekday) => {
-    const day = byDay.get(weekday);
-    return day ? { ...day, exercises: day.exercises.map(cloneTemplateExercise) } : {
-      weekday, label: "Rest", is_rest: true, exercises: [],
-    };
-  });
-}
+import { WEEKDAY_LABELS, fullWeek, planExercise } from "@/lib/workout/plans";
 
 function copyPlan(plan: WorkoutPlanItem): WorkoutPlanItem {
-  return { ...plan, days: normalizeDays(plan.days) };
+  return { ...plan, days: fullWeek(plan.days) };
 }
+
+type ExerciseList = "exercises" | "optional_exercises";
 
 export function WorkoutPlanStudio({ focusPlanId, exerciseNames }: { focusPlanId: string | null; exerciseNames: string[] }) {
   const handle = useUserDb();
@@ -61,26 +54,18 @@ export function WorkoutPlanStudio({ focusPlanId, exerciseNames }: { focusPlanId:
       is_rest: !current.is_rest,
       label: current.is_rest ? "Workout" : "Rest",
       exercises: current.is_rest ? current.exercises : [],
+      optional_exercises: current.is_rest ? current.optional_exercises ?? [] : [],
     }));
     setExpanded(day.is_rest ? day.weekday : null);
   }
 
-  function addExerciseNamed(day: WorkoutPlanDay, rawName: string) {
-    const name = rawName.trim();
-    if (!name) return;
-    editDay(day.weekday, (current) => ({
-      ...current,
-      is_rest: false,
-      label: current.label === "Rest" ? "Workout" : current.label,
-      exercises: [...current.exercises, { name, sets: Array.from({ length: 3 }, () => ({ weight: 0, reps: 10 })) }],
-    }));
+  function editList(day: WorkoutPlanDay, list: ExerciseList, updater: (items: WorkoutLogExercise[]) => WorkoutLogExercise[]) {
+    editDay(day.weekday, (current) => ({ ...current, [list]: updater(current[list] ?? []) }));
   }
 
-  function editExercise(day: WorkoutPlanDay, index: number, patch: Partial<WorkoutLogExercise>) {
-    editDay(day.weekday, (current) => ({
-      ...current,
-      exercises: current.exercises.map((exercise, i) => i === index ? { ...exercise, ...patch } : exercise),
-    }));
+  function addExerciseNamed(day: WorkoutPlanDay, list: ExerciseList, rawName: string) {
+    const name = rawName.trim();
+    if (name) editList(day, list, (items) => [...items, planExercise(name)]);
   }
 
   async function saveAndActivate() {
@@ -89,7 +74,7 @@ export function WorkoutPlanStudio({ focusPlanId, exerciseNames }: { focusPlanId:
       title: draft.title.trim() || "My training plan",
       split: draft.split.trim() || "Custom split",
       source: draft.source,
-      days: normalizeDays(draft.days),
+      days: fullWeek(draft.days),
       created_at: draft.created_at,
       updated_at: new Date().toISOString(),
     };
@@ -161,7 +146,7 @@ export function WorkoutPlanStudio({ focusPlanId, exerciseNames }: { focusPlanId:
                       <span className={`grid size-8 shrink-0 place-items-center rounded-full text-[10px] font-extrabold ${day.is_rest ? "bg-surface-3 text-ink-faint" : "bg-accent-soft text-accent-ink"}`}>{WEEKDAY_LABELS[day.weekday].slice(0, 2)}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] font-bold text-ink">{day.is_rest ? "Rest & recover" : day.label}</span>
-                        <span className="text-[10px] text-ink-soft">{day.is_rest ? WEEKDAY_LABELS[day.weekday] : `${day.exercises.length} exercises · ${WEEKDAY_LABELS[day.weekday]}`}</span>
+                        <span className="text-[10px] text-ink-soft">{day.is_rest ? WEEKDAY_LABELS[day.weekday] : `${day.exercises.length} exercises${day.optional_exercises?.length ? ` + ${day.optional_exercises.length} optional` : ""} · ${WEEKDAY_LABELS[day.weekday]}`}</span>
                       </span>
                       {isOpen ? <ChevronUp className="size-4 text-ink-faint" /> : <ChevronDown className="size-4 text-ink-faint" />}
                     </button>
@@ -171,27 +156,31 @@ export function WorkoutPlanStudio({ focusPlanId, exerciseNames }: { focusPlanId:
                   {isOpen && !day.is_rest && (
                     <div className="border-t border-line px-3 pb-3 pt-2.5">
                       <input value={day.label} onChange={(event) => editDay(day.weekday, (current) => ({ ...current, label: event.target.value }))} placeholder="Day focus" className="w-full rounded-[10px] border border-line bg-surface px-3 py-2 text-[12px] font-bold text-ink outline-none focus:border-accent" />
-                      <div className="mt-2 flex flex-col gap-1.5">
-                        {day.exercises.map((exercise, index) => {
-                          const count = Math.max(1, exercise.sets?.length || 3);
-                          const reps = exercise.sets?.[0]?.reps || 10;
-                          return (
-                            <div key={`${exercise.name}-${index}`} className="flex items-center gap-1.5 rounded-[10px] bg-surface px-2 py-1.5">
-                              <input value={exercise.name} onChange={(event) => editExercise(day, index, { name: event.target.value })} className="min-w-0 flex-1 bg-transparent text-[12px] font-semibold text-ink outline-none" />
-                              <input aria-label="Sets" type="number" min={1} max={10} value={count} onChange={(event) => editExercise(day, index, { sets: Array.from({ length: Math.max(1, Number(event.target.value) || 1) }, () => ({ weight: 0, reps })) })} className="w-9 rounded-md bg-surface-2 px-1 py-1 text-center text-[11px] font-bold text-ink outline-none" />
-                              <span className="text-[10px] text-ink-faint">×</span>
-                              <input aria-label="Reps" type="number" min={1} max={100} value={reps} onChange={(event) => editExercise(day, index, { sets: Array.from({ length: count }, () => ({ weight: 0, reps: Math.max(1, Number(event.target.value) || 1) })) })} className="w-10 rounded-md bg-surface-2 px-1 py-1 text-center text-[11px] font-bold text-ink outline-none" />
-                              <button aria-label={`Remove ${exercise.name}`} onClick={() => editDay(day.weekday, (current) => ({ ...current, exercises: current.exercises.filter((_, i) => i !== index) }))} className="grid size-7 place-items-center text-ink-faint hover:text-danger"><X className="size-3.5" /></button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <PlanExercisePicker
+                      <PlanExerciseRows
+                        exercises={day.exercises}
+                        onChange={(items) => editList(day, "exercises", () => items)}
+                      />
+                      <ExerciseQuickPicker
                         directory={exerciseNames}
                         stats={stats}
                         today={today}
-                        onAdd={(name) => addExerciseNamed(day, name)}
+                        onAdd={(name) => addExerciseNamed(day, "exercises", name)}
                       />
+                      <div className="mt-3 rounded-[12px] border border-dashed border-line-strong p-2.5">
+                        <p className="text-[11px] font-bold text-ink">Optional</p>
+                        <p className="text-[10px] text-ink-soft">Listed at the bottom of your log on {day.label || "this"} days.</p>
+                        <PlanExerciseRows
+                          exercises={day.optional_exercises ?? []}
+                          onChange={(items) => editList(day, "optional_exercises", () => items)}
+                        />
+                        <ExerciseQuickPicker
+                          directory={exerciseNames}
+                          stats={stats}
+                          today={today}
+                          onAdd={(name) => addExerciseNamed(day, "optional_exercises", name)}
+                          placeholder="Add an optional exercise…"
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -215,65 +204,29 @@ export function WorkoutPlanStudio({ focusPlanId, exerciseNames }: { focusPlanId:
   );
 }
 
-function PlanExercisePicker({
-  directory, stats, today, onAdd,
-}: {
-  directory: string[];
-  stats: Map<string, ExStat>;
-  today: string;
-  onAdd: (name: string) => void;
+function PlanExerciseRows({ exercises, onChange }: {
+  exercises: WorkoutLogExercise[];
+  onChange: (exercises: WorkoutLogExercise[]) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const results = useMemo(() => searchExercises(directory, stats, query), [directory, stats, query]);
-  const trimmed = query.trim();
-  const exactExists = results.some((r) => r.name.toLowerCase() === trimmed.toLowerCase());
-
-  function pick(name: string) {
-    onAdd(name);
-    setQuery("");
-    setOpen(false);
-  }
+  const edit = (index: number, patch: Partial<WorkoutLogExercise>) =>
+    onChange(exercises.map((exercise, i) => (i === index ? { ...exercise, ...patch } : exercise)));
 
   return (
-    <div className="mt-2">
-      <div className="relative">
-        <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-faint" />
-        <input
-          value={query}
-          onFocus={() => setOpen(true)}
-          onChange={(event) => { setQuery(event.target.value); setOpen(true); }}
-          onKeyDown={(event) => { if (event.key === "Enter" && trimmed) pick(trimmed); }}
-          placeholder="Search or add an exercise…"
-          className="w-full rounded-[10px] border border-dashed border-line-strong bg-surface py-2 pl-8 pr-3 text-[12px] text-ink outline-none focus:border-accent"
-        />
-      </div>
-      {open && (
-        <div className="thin-scrollbar mt-1.5 flex max-h-52 flex-col gap-1 overflow-y-auto rounded-[10px] border border-line bg-surface p-1">
-          {trimmed && !exactExists && (
-            <button onClick={() => pick(trimmed)} className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left hover:bg-surface-2">
-              <Plus className="size-3.5 shrink-0 text-accent" />
-              <span className="truncate text-[12px] font-semibold text-ink">Add “{trimmed}”</span>
-            </button>
-          )}
-          {results.map((r) => (
-            <button key={r.name} onClick={() => pick(r.name)} className="flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left hover:bg-surface-2">
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px] font-semibold text-ink">{r.name}</span>
-                {r.lastDate && (
-                  <span className="flex items-center gap-1 text-[10px] text-ink-faint">
-                    <History className="size-2.5" /> {relDaysLabel(r.lastDate, today)} · {r.count}×
-                  </span>
-                )}
-              </span>
-              <Plus className="size-3.5 shrink-0 text-accent" />
-            </button>
-          ))}
-          {results.length === 0 && !trimmed && (
-            <p className="px-2.5 py-2 text-[11px] text-ink-faint">Start typing to find an exercise.</p>
-          )}
-        </div>
-      )}
+    <div className="mt-2 flex flex-col gap-1.5">
+      {exercises.map((exercise, index) => {
+        const count = Math.max(1, exercise.sets?.length || 3);
+        const reps = exercise.sets?.[0]?.reps || 10;
+        const setsOf = (length: number, each: number) => Array.from({ length }, () => ({ weight: 0, reps: each }));
+        return (
+          <div key={index} className="flex items-center gap-1.5 rounded-[10px] bg-surface px-2 py-1.5">
+            <input aria-label="Exercise name" value={exercise.name} onChange={(event) => edit(index, { name: event.target.value })} className="min-w-0 flex-1 bg-transparent text-[12px] font-semibold text-ink outline-none" />
+            <input aria-label="Sets" type="number" min={1} max={10} value={count} onChange={(event) => edit(index, { sets: setsOf(Math.min(10, Math.max(1, Number(event.target.value) || 1)), reps) })} className="w-9 rounded-md bg-surface-2 px-1 py-1 text-center text-[11px] font-bold text-ink outline-none" />
+            <span className="text-[10px] text-ink-faint">×</span>
+            <input aria-label="Reps" type="number" min={1} max={100} value={reps} onChange={(event) => edit(index, { sets: setsOf(count, Math.max(1, Number(event.target.value) || 1)) })} className="w-10 rounded-md bg-surface-2 px-1 py-1 text-center text-[11px] font-bold text-ink outline-none" />
+            <button aria-label={`Remove ${exercise.name}`} onClick={() => onChange(exercises.filter((_, i) => i !== index))} className="grid size-7 place-items-center text-ink-faint hover:text-danger"><X className="size-3.5" /></button>
+          </div>
+        );
+      })}
     </div>
   );
 }

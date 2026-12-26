@@ -140,11 +140,23 @@ export interface ReadinessCheck {
   updated_at: string;
 }
 
+export type ScheduleShiftScope = "day" | "week" | "onward";
+
 export interface WorkoutScheduleOverride {
   date: string;
-  action: "skip" | "move" | "replace";
+  action: "skip" | "move" | "replace" | "shift";
   moved_to?: string;
   day?: WorkoutPlanDay;
+  slot?: Weekday | "rest";
+  scope?: ScheduleShiftScope;
+  plan_id?: string;
+  updated_at: string;
+}
+
+export interface ExerciseNote {
+  name: string;
+  setup?: string;
+  form?: string;
   updated_at: string;
 }
 
@@ -286,6 +298,7 @@ export interface WorkoutLogExercise {
   muscle?: string;
   type?: ExerciseType;
   tip?: string;
+  optional?: boolean;
   sets: LoggedSet[];
 }
 
@@ -313,6 +326,7 @@ export interface WorkoutPlanDay {
   label: string;
   is_rest: boolean;
   exercises: WorkoutLogExercise[];
+  optional_exercises?: WorkoutLogExercise[];
 }
 
 export interface WorkoutPlan {
