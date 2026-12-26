@@ -19,6 +19,15 @@ export interface WeightEntry {
 
 export type WeightLog = Record<string, WeightEntry>;
 
+export interface FoodLogSelection {
+  source: "size" | "option" | "station";
+  group?: string;
+  name: string;
+  quantity: number;
+  price: number;
+  calories?: number;
+}
+
 export interface FoodLogEntry {
   name: string;
   description: string;
@@ -33,6 +42,8 @@ export interface FoodLogEntry {
   is_custom: boolean;
   funding_source?: FoodFundingSource;
   expense_id?: string;
+  selections?: FoodLogSelection[];
+  calories_incomplete?: boolean;
 }
 
 export type DayFoodLog = Record<string, FoodLogEntry>;
@@ -216,6 +227,8 @@ export interface PlanMeal {
   suggested_time: string;
   reasoning: string;
   add_ons?: PlanAddOn[];
+  selections?: FoodLogSelection[];
+  calories_incomplete?: boolean;
 }
 
 export interface PlanDailyTotals {

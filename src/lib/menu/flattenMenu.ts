@@ -1,4 +1,13 @@
-import type { DiningMenuSnapshot, DiningMenuLocation, DiningLocation } from "@/lib/firebase/dining";
+import type {
+  DiningLocation,
+  DiningMenuLocation,
+  DiningMenuSnapshot,
+  GroupOption,
+  ItemSize,
+  MenuRole,
+  OptionGroup,
+  SideComponent,
+} from "@/lib/firebase/dining";
 import type { GoalPhase } from "@/lib/db/types";
 
 export interface FlatMenuItem {
@@ -23,6 +32,16 @@ export interface FlatMenuItem {
   image_url?: string;
   order_url?: string;
   orderable?: boolean;
+  calories_known?: boolean;
+  sizes?: ItemSize[];
+  option_groups?: OptionGroup[];
+  component?: SideComponent;
+  choices_unlisted?: boolean;
+  menu_name?: string;
+  role?: MenuRole;
+  pair_with?: string[];
+  sequence?: number;
+  served_today?: boolean;
 }
 
 export interface LocationGroup {
@@ -106,6 +125,42 @@ function isBeverage(item: { name: string; category_name: string }): boolean {
   return BEVERAGE_KEYWORDS.some((k) => text.includes(k));
 }
 
+function listOf<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value.filter((entry) => entry != null) as T[];
+  if (value && typeof value === "object") return Object.values(value) as T[];
+  return [];
+}
+
+function bySequence(a: { sequence?: number }, b: { sequence?: number }): number {
+  const left = a.sequence ?? Number.MAX_SAFE_INTEGER;
+  const right = b.sequence ?? Number.MAX_SAFE_INTEGER;
+  return left - right;
+}
+
+function normalizeGroups(groups: Record<string, OptionGroup> | undefined): Map<string, OptionGroup> {
+  const normalized = new Map<string, OptionGroup>();
+  Object.entries(groups ?? {}).forEach(([id, group]) => {
+    const options = listOf<GroupOption>(group?.options);
+    if (options.length === 0) return;
+    const min = Math.max(0, group.min ?? 0, group.required ? 1 : 0);
+    normalized.set(id, {
+      ...group,
+      prompt: group.prompt || group.name || "Choose an option",
+      kind: group.kind ?? "other",
+      min,
+      max: Math.max(1, min, group.max ?? options.length),
+      required: min > 0,
+      allow_repeat: Boolean(group.allow_repeat),
+      options: options.map((option) => ({ ...option, price_delta: Number(option.price_delta ?? 0) })),
+    });
+  });
+  return normalized;
+}
+
+export function isMainDish(item: Pick<FlatMenuItem, "role">): boolean {
+  return !item.role || item.role === "main" || item.role === "protein";
+}
+
 export function flattenLocationMenu(
   menuNode: DiningMenuLocation | null,
   locationId: string,
@@ -114,13 +169,22 @@ export function flattenLocationMenu(
 ): FlatMenuItem[] {
   if (!menuNode?.categories) return [];
   const output: FlatMenuItem[] = [];
+  const categories = menuNode.categories;
+  const groups = normalizeGroups(menuNode.option_groups);
+  const servedToday = menuNode.served_today !== false;
+  const ordered = Object.entries(categories).sort(([, a], [, b]) => bySequence(a, b));
 
-  Object.entries(menuNode.categories).forEach(([catKey, cat]) => {
+  ordered.forEach(([catKey, cat]) => {
     const categoryName = cat.category_name || catKey;
     const scheduleText = cat.schedule_text || "";
-    const items = cat.items || {};
+    const items = Object.entries(cat.items || {}).sort(([, a], [, b]) => bySequence(a, b));
+    const pairWith = listOf<string>(cat.pair_with).filter(
+      (key) => key !== catKey && Object.keys(categories[key]?.items ?? {}).length > 0,
+    );
 
-    Object.entries(items).forEach(([itemId, raw]) => {
+    items.forEach(([itemId, raw]) => {
+      const sizes = listOf<ItemSize>(raw.sizes);
+      const optionGroups = listOf<string>(raw.option_group_ids).flatMap((id) => groups.get(id) ?? []);
       const item = raw as unknown as Record<string, unknown>;
       const flat: FlatMenuItem = {
         item_id: itemId,
@@ -130,7 +194,7 @@ export function flattenLocationMenu(
         category_key: catKey,
         category_name: categoryName,
         schedule_text: scheduleText,
-        available_now: locationOpen && isAvailableNow(scheduleText),
+        available_now: locationOpen && servedToday && isAvailableNow(scheduleText),
         is_beverage: false,
         name: String(item.name ?? ""),
         description: String(item.description ?? ""),
@@ -144,8 +208,18 @@ export function flattenLocationMenu(
         image_url: typeof item.image_url === "string" ? item.image_url : undefined,
         order_url: typeof item.order_url === "string" ? item.order_url : undefined,
         orderable: typeof item.orderable === "boolean" ? item.orderable : undefined,
+        ...(raw.calories_known === false ? { calories_known: false } : {}),
+        ...(sizes.length > 0 ? { sizes } : {}),
+        ...(optionGroups.length > 0 ? { option_groups: optionGroups } : {}),
+        ...(raw.component ? { component: raw.component } : {}),
+        ...(raw.choices_unlisted ? { choices_unlisted: true } : {}),
+        ...(cat.menu_name ? { menu_name: cat.menu_name } : {}),
+        ...(cat.role ? { role: cat.role } : {}),
+        ...(pairWith.length > 0 ? { pair_with: pairWith } : {}),
+        ...(typeof raw.sequence === "number" ? { sequence: raw.sequence } : {}),
+        ...(servedToday ? {} : { served_today: false }),
       };
-      flat.is_beverage = isBeverage(flat);
+      flat.is_beverage = flat.role === "beverage" || flat.component === "beverage" || isBeverage(flat);
       output.push(flat);
     });
   });
@@ -211,7 +285,7 @@ const NON_MEAL_CATEGORY_TERMS = ["condiment", "topping", "sauce", "spread", "add
 const MEAL_CATEGORY_TERMS = ["entree", "entrée", "bowl", "grill", "sandwich", "burger", "pizza", "pasta", "breakfast", "lunch", "dinner", "deli", "global"];
 
 export function isMealRecommendationCandidate(item: FlatMenuItem): boolean {
-  if (!item.available_now || item.is_beverage || item.price < 1.5) return false;
+  if (!item.available_now || item.is_beverage || item.price < 1.5 || !isMainDish(item)) return false;
   const name = item.name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const category = item.category_name.toLowerCase();
   if (NON_MEAL_CATEGORY_TERMS.some((term) => category.includes(term))) return false;

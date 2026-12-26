@@ -12,6 +12,7 @@ import {
   buildLocationOpenMap,
   type FlatMenuItem,
 } from "@/lib/menu/flattenMenu";
+import { readMenuCache, saveMenuCache } from "@/lib/menu/menuCache";
 
 export function useFlatMenu(enabled = true): { items: FlatMenuItem[]; loading: boolean } {
   const [items, setItems] = useState<FlatMenuItem[]>([]);
@@ -30,14 +31,9 @@ export function useFlatMenu(enabled = true): { items: FlatMenuItem[]; loading: b
         const openMap = buildLocationOpenMap(locs ?? {});
         const next = flattenFullMenu(menu, names, openMap);
         setItems(next);
-        try { localStorage.setItem("uwfuel.public-menu-cache", JSON.stringify({ savedAt: new Date().toISOString(), items: next })); } catch {}
+        saveMenuCache(next);
       } catch {
-        if (!cancelled) {
-          try {
-            const cached = JSON.parse(localStorage.getItem("uwfuel.public-menu-cache") || "null") as { items?: FlatMenuItem[] } | null;
-            setItems(Array.isArray(cached?.items) ? cached.items : []);
-          } catch { setItems([]); }
-        }
+        if (!cancelled) setItems(readMenuCache());
       } finally {
         if (!cancelled) setLoading(false);
       }

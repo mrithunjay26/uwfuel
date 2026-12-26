@@ -21,6 +21,61 @@ export interface DiningLocation {
   updated_at: string;
 }
 
+export type MenuRole = "main" | "protein" | "side" | "dessert" | "beverage";
+
+export type SideComponent =
+  | "vegetable"
+  | "starch"
+  | "sauce"
+  | "protein"
+  | "side"
+  | "dessert"
+  | "beverage";
+
+export type OptionGroupKind =
+  | "entree"
+  | "protein"
+  | "base"
+  | "side"
+  | "vegetable"
+  | "sauce"
+  | "cheese"
+  | "topping"
+  | "drink_addon"
+  | "variety"
+  | "preparation"
+  | "removal"
+  | "other";
+
+export interface ItemSize {
+  id: number;
+  name: string;
+  price: number;
+  calories?: number;
+  protein_grams?: number;
+}
+
+export interface GroupOption {
+  id: number;
+  name: string;
+  kind?: "protein" | "vegetable" | "cheese";
+  price_delta: number;
+  calories?: number;
+  protein_grams?: number;
+  allergens?: string[];
+}
+
+export interface OptionGroup {
+  name: string;
+  prompt: string;
+  kind: OptionGroupKind;
+  required: boolean;
+  min: number;
+  max: number;
+  allow_repeat: boolean;
+  options: GroupOption[];
+}
+
 export interface DiningMenuItem {
   name: string;
   description: string;
@@ -31,16 +86,29 @@ export interface DiningMenuItem {
   protein_grams: number;
   order_url?: string;
   orderable?: boolean;
+  calories_known?: boolean;
+  sequence?: number;
+  sizes?: ItemSize[];
+  option_group_ids?: string[];
+  component?: SideComponent;
+  choices_unlisted?: true;
 }
 
 export interface DiningMenuCategory {
   category_name: string;
+  menu_name?: string;
   schedule_text: string;
+  role?: MenuRole;
+  sequence?: number;
+  pair_with?: string[];
   items: Record<string, DiningMenuItem>;
 }
 
 export interface DiningMenuLocation {
-  categories: Record<string, DiningMenuCategory>;
+  categories?: Record<string, DiningMenuCategory>;
+  option_groups?: Record<string, OptionGroup>;
+  served_today?: boolean;
+  service_date?: string;
   updated_at: string;
 }
 
