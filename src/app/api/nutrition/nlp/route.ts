@@ -26,7 +26,7 @@ export async function POST(req: Request) {
   }
   try {
     const result = await visionAnalyze({ text, cohereKey });
-    const items: ScannedFood[] = (await groundFoods(result.items)).map((f) => ({
+    const items: ScannedFood[] = (await groundFoods(result.items, 0)).map((f) => ({
       ...f,
       source: "nlp" as const,
     }));

@@ -1,4 +1,8 @@
+import type { EstimateEvidence } from "@/lib/nutrition/evidence";
+
 export const SCAN_ENABLED = process.env.NEXT_PUBLIC_SCAN_ENABLED === "true";
+
+export const MAX_PHOTOS = 4;
 
 export type ScanSource = "vision" | "barcode" | "nlp" | "search";
 
@@ -14,6 +18,7 @@ export interface ScannedFood {
   brand?: string;
   source: ScanSource;
   grounded?: boolean;
+  evidence?: EstimateEvidence;
 }
 
 export interface ScanImageResult {
@@ -47,8 +52,8 @@ function keyBody(keys?: ScanKeys) {
   };
 }
 
-export function scanImage(imageB64: string, keys?: ScanKeys, signal?: AbortSignal): Promise<ScanImageResult> {
-  return postJson<ScanImageResult>("/api/nutrition/image", { imageB64, ...keyBody(keys) }, signal);
+export function scanImages(images: string[], keys?: ScanKeys, signal?: AbortSignal): Promise<ScanImageResult> {
+  return postJson<ScanImageResult>("/api/nutrition/image", { images, ...keyBody(keys) }, signal);
 }
 
 export function scanText(text: string, keys?: ScanKeys, signal?: AbortSignal): Promise<ScanImageResult> {
@@ -57,6 +62,10 @@ export function scanText(text: string, keys?: ScanKeys, signal?: AbortSignal): P
 
 export function scanBarcode(code: string, signal?: AbortSignal): Promise<{ item: ScannedFood | null }> {
   return postJson<{ item: ScannedFood | null }>("/api/nutrition/barcode", { code }, signal);
+}
+
+export function lookupFoodData(name: string, grams: number, signal?: AbortSignal): Promise<{ item: ScannedFood | null }> {
+  return postJson<{ item: ScannedFood | null }>("/api/nutrition/ground", { name, grams }, signal);
 }
 
 export async function searchFoods(q: string, signal?: AbortSignal): Promise<ScannedFood[]> {

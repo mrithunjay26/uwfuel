@@ -1,6 +1,8 @@
 import type { ScannedFood } from "@/lib/nutrition/scan";
 import type { RawFood } from "./_vision";
-import { lookupFood, type FoodFacts } from "./_foods";
+import { lookupFood } from "./_foods";
+import { bestFoodMatch } from "./_match";
+import { findConsensus, scalePer100, type EstimateEvidence, type NutritionReference, type Per100 } from "@/lib/nutrition/evidence";
 
 const memo = new Map<string, { at: number; value: unknown }>();
 const TTL = 10 * 60 * 1000;
@@ -148,7 +150,6 @@ export async function fdcSearch(query: string): Promise<ScannedFood[]> {
   const foods = await fdcSearchRaw(query, "Foundation,SR Legacy,Branded", 6);
   return foods.map((f) => {
     const nut = readFdcNutrients(f);
-    const grams = num(f.servingSize as number) || 100;
     return {
       name: String(f.description || "Food").slice(0, 80),
       brand: f.brandName ? String(f.brandName).slice(0, 40) : undefined,
@@ -157,7 +158,7 @@ export async function fdcSearch(query: string): Promise<ScannedFood[]> {
       protein: Math.round(nut.protein),
       carbs: Math.round(nut.carbs),
       fat: Math.round(nut.fat),
-      servingDescription: `per 100 g${grams !== 100 ? "" : ""}`,
+      servingDescription: "per 100 g",
       source: "search" as const,
       grounded: true,
     };
@@ -166,71 +167,102 @@ export async function fdcSearch(query: string): Promise<ScannedFood[]> {
 
 const PORTION_FALLBACK = 150;
 
-function scaleTo(facts: FoodFacts, grams: number) {
-  const factor = grams / 100;
+async function fdcReference(id: "usda" | "usda_survey", name: string): Promise<NutritionReference | null> {
+  const foods = await fdcSearchRaw(name, id === "usda" ? "Foundation,SR Legacy" : "Survey (FNDDS)", 15);
+  const rows = foods
+    .map((food) => ({ name: String(food.description ?? ""), nutrients: readFdcNutrients(food) }))
+    .filter((row) => row.nutrients.kcal > 0);
+  const hit = bestFoodMatch(name, rows, (row) => row.name);
+  if (!hit) return null;
+  const { kcal, protein, carbs, fat } = hit.item.nutrients;
+  return { id, food: hit.item.name.slice(0, 80), exact: hit.exact, per100: { calories: kcal, protein, carbs, fat } };
+}
+
+interface CnfFood { food_code: number; food_description: string }
+const CNF = "https://food-nutrition.canada.ca/api/canadian-nutrient-file";
+let cnfFoods: Promise<CnfFood[]> | null = null;
+
+function loadCnfFoods(): Promise<CnfFood[]> {
+  cnfFoods ??= fetchJson(`${CNF}/food/?lang=en&type=json`, undefined, 8000)
+    .then((data) => {
+      if (!Array.isArray(data) || data.length === 0) throw new Error("Empty food list.");
+      return data as CnfFood[];
+    })
+    .catch(() => { cnfFoods = null; return []; });
+  return cnfFoods;
+}
+
+async function cnfReference(name: string): Promise<NutritionReference | null> {
+  const hit = bestFoodMatch(name, await loadCnfFoods(), (food) => food.food_description);
+  if (!hit) return null;
+  const { food_code, food_description } = hit.item;
+  const key = `cnf:${food_code}`;
+  let per100 = cacheGet<Per100>(key);
+  if (!per100) {
+    const rows = await fetchJson(`${CNF}/nutrientamount/?lang=en&type=json&id=${food_code}`, undefined, 6000).catch(() => null);
+    if (!Array.isArray(rows)) return null;
+    const value = (id: number) => num((rows as { nutrient_name_id?: number; nutrient_value?: number }[]).find((row) => row.nutrient_name_id === id)?.nutrient_value);
+    per100 = { calories: value(208), protein: value(203), carbs: value(205), fat: value(204) };
+    cacheSet(key, per100);
+  }
+  return per100.calories > 0 ? { id: "cnf", food: food_description.slice(0, 80), exact: hit.exact, per100 } : null;
+}
+
+async function offReference(name: string): Promise<NutritionReference | null> {
+  const hits = (await offSearch(name)).filter((hit) => hit.grams && hit.grams > 0);
+  const hit = bestFoodMatch(name, hits, (food) => food.name);
+  if (!hit) return null;
+  const factor = 100 / hit.item.grams!;
+  const { calories, protein, carbs, fat } = hit.item;
   return {
-    calories: Math.round(facts.kcal * factor),
-    protein: Math.round(facts.protein * factor),
-    carbs: Math.round(facts.carbs * factor),
-    fat: Math.round(facts.fat * factor),
+    id: "off",
+    food: hit.item.brand ? `${hit.item.name} (${hit.item.brand})` : hit.item.name,
+    exact: hit.exact,
+    per100: { calories: calories * factor, protein: protein * factor, carbs: carbs * factor, fat: fat * factor },
   };
 }
 
-function sharesToken(a: string, b: string): boolean {
-  const norm = (t: string) => t.toLowerCase().replace(/[^a-zs]/g, " ").split(/s+/).filter((w) => w.length > 2);
-  const set = new Set(norm(a));
-  return norm(b).some((w) => set.has(w));
-}
-
-async function offFacts(name: string): Promise<FoodFacts | null> {
-  let hits: ScannedFood[] = [];
-  try {
-    hits = await offSearch(name);
-  } catch {
-    return null;
+async function gatherReferences(name: string): Promise<{ references: NutritionReference[]; typicalPortion?: number; exactPortion: boolean }> {
+  const table = lookupFood(name);
+  const found = await Promise.all([
+    fdcReference("usda", name),
+    fdcReference("usda_survey", name),
+    cnfReference(name),
+  ].map((lookup) => lookup.catch(() => null)));
+  const references = found.filter((ref): ref is NutritionReference => ref !== null);
+  if (table) {
+    references.unshift({
+      id: "table", food: table.food, exact: table.exact,
+      per100: { calories: table.kcal, protein: table.protein, carbs: table.carbs, fat: table.fat },
+    });
   }
-  const best = hits.find((h) => h.calories > 0 && h.name && sharesToken(name, h.name));
-  if (!best) return null;
-  const basis = best.grams && best.grams > 0 ? best.grams : 100;
-  const per100 = 100 / basis;
-  return {
-    kcal: best.calories * per100,
-    protein: best.protein * per100,
-    carbs: best.carbs * per100,
-    fat: best.fat * per100,
-    portion: basis,
-  };
-}
-
-async function fdcFacts(name: string): Promise<FoodFacts | null> {
-  if (!process.env.FDC_API_KEY) return null;
-  try {
-    const foods = await fdcSearchRaw(name, "Foundation,SR Legacy", 1);
-    if (foods.length === 0) return null;
-    const nut = readFdcNutrients(foods[0]);
-    if (nut.kcal <= 0) return null;
-    return { kcal: nut.kcal, protein: nut.protein, carbs: nut.carbs, fat: nut.fat, portion: 100 };
-  } catch {
-    return null;
+  if (references.filter((ref) => ref.exact).length < 2) {
+    const off = await offReference(name).catch(() => null);
+    if (off) references.push(off);
   }
+  return { references, typicalPortion: table?.portion, exactPortion: Boolean(table?.exact) };
 }
 
-export async function groundFoods(items: RawFood[]): Promise<RawFood[]> {
+export async function groundFoods(items: RawFood[], photos: number): Promise<Omit<ScannedFood, "source">[]> {
   return Promise.all(
-    items.map(async (item) => {
-      const table = lookupFood(item.name);
-      let grams = num(item.grams);
-      if (grams <= 0) grams = table ? table.portion : PORTION_FALLBACK;
-
-      if (table) return { ...item, grams, ...scaleTo(table, grams), grounded: true };
-
-      const off = await offFacts(item.name);
-      if (off) return { ...item, grams, ...scaleTo(off, grams), grounded: true };
-
-      const fdc = await fdcFacts(item.name);
-      if (fdc) return { ...item, grams, ...scaleTo(fdc, grams), grounded: true };
-
-      return { ...item, grams, grounded: false };
+    items.map(async ({ gramsLow, gramsHigh, scaleCue, ...item }) => {
+      const { references, typicalPortion, exactPortion } = await gatherReferences(item.name);
+      const seen = num(item.grams);
+      const grams = Math.round(seen || typicalPortion || PORTION_FALLBACK);
+      const factor = 100 / grams;
+      const ai: Per100 | null = item.calories > 0
+        ? { calories: item.calories * factor, protein: item.protein * factor, carbs: item.carbs * factor, fat: item.fat * factor }
+        : null;
+      const { per100, agreeing } = findConsensus(ai, references);
+      const evidence: EstimateEvidence = {
+        ai, references, grams, photos,
+        ...(seen && gramsLow ? { gramsLow } : {}),
+        ...(seen && gramsHigh ? { gramsHigh } : {}),
+        ...(typicalPortion && exactPortion ? { typicalPortion } : {}),
+        ...(scaleCue ? { scaleCue } : {}),
+        ...(item.confidence != null ? { confidence: item.confidence } : {}),
+      };
+      return { ...item, grams, ...(per100 ? scalePer100(per100, grams) : {}), grounded: agreeing.length > 0, evidence };
     }),
   );
 }

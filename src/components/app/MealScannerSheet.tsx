@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Barcode, Bookmark, Camera, Check, Combine, Flame, Keyboard, Loader2, MapPin, MessageSquarePlus,
-  Minus, Plus, RotateCcw, Search, Sparkles, Trash2, X,
+  AlertTriangle, Barcode, Bookmark, Camera, Check, Combine, Flame, ImagePlus, Images, Keyboard, Loader2, MapPin, MessageSquarePlus,
+  Minus, Plus, RefreshCw, RotateCcw, Search, Sparkles, Trash2, X,
 } from "lucide-react";
 import { useUserDb } from "@/lib/hooks/useUserDb";
 import { useConfig } from "@/lib/config/ConfigContext";
@@ -14,7 +14,10 @@ import { logFoodItem, saveInventoryFood, savePantryItem } from "@/lib/db/userDb"
 import { todayPacificKey } from "@/lib/firebase/dining";
 import { matchCampusItem } from "@/lib/nutrition/campusMatch";
 import { estimateMacros, estimateProteinGrams } from "@/lib/utils/nutrition";
-import { scanImage, scanText, scanBarcode, searchFoods, type ScannedFood } from "@/lib/nutrition/scan";
+import { MAX_PHOTOS, lookupFoodData, scanImages, scanText, scanBarcode, searchFoods, type ScannedFood } from "@/lib/nutrition/scan";
+import { assessEstimate, overallVerdict, type Assessment, type EstimateEvidence, type Verdict } from "@/lib/nutrition/evidence";
+import { EstimateCheck, VerdictChip } from "@/components/app/EstimateCheck";
+import { photoToJpeg } from "@/lib/utils/photos";
 import type { FlatMenuItem } from "@/lib/menu/flattenMenu";
 import type { FoodFundingSource } from "@/lib/db/types";
 import { Portal } from "@/components/ui/Portal";
@@ -41,6 +44,11 @@ interface EditableFood {
   price: number;
   funding: FoodFundingSource;
   isCustom: boolean;
+  evidence?: EstimateEvidence;
+  lookedUpName?: string;
+  portionSet?: boolean;
+  edited?: boolean;
+  range?: { low: number; high: number; verdict: Verdict };
 }
 
 interface BarcodeDetectorLike {
@@ -49,6 +57,27 @@ interface BarcodeDetectorLike {
 
 let _uid = 0;
 const nextId = () => `f${++_uid}`;
+
+const VERDICT_TEXT: Record<Verdict, string> = {
+  confirmed: "At least two food sources back up the calories for most of this meal.",
+  plausible: "The numbers fit this kind of food, with fewer sources behind them.",
+  check: "Something here looks off. Read the flagged items before you log.",
+};
+
+function assessFood(f: EditableFood): Assessment | null {
+  if (!f.evidence || f.edited) return null;
+  return assessEstimate({
+    name: f.lookedUpName ?? f.name,
+    evidence: f.evidence,
+    grams: f.grams,
+    portionSet: f.portionSet,
+    campus: f.match && f.match.calories > 0 ? { name: f.match.name, calories: f.match.calories } : null,
+  });
+}
+
+function rangeOf(f: EditableFood): { low: number; high: number; verdict: Verdict } | null {
+  return assessFood(f) ?? (f.edited ? null : f.range ?? null);
+}
 
 function toEditable(food: ScannedFood, menu: FlatMenuItem[]): EditableFood {
   return {
@@ -79,6 +108,7 @@ function toEditable(food: ScannedFood, menu: FlatMenuItem[]): EditableFood {
     price: 0,
     funding: "unknown",
     isCustom: true,
+    ...(food.evidence ? { evidence: food.evidence, lookedUpName: food.name } : {}),
   };
 }
 
@@ -125,7 +155,11 @@ export function MealScannerSheet({
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
-  const [lastScan, setLastScan] = useState<{ kind: "image" | "text"; data: string } | null>(null);
+  const [lastScan, setLastScan] = useState<{ kind: "photos" } | { kind: "text"; data: string } | null>(null);
+  const [photos, setPhotos] = useState<string[]>([]);
+  const [importing, setImporting] = useState(false);
+  const [lookingUp, setLookingUp] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [logging, setLogging] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [searchResults, setSearchResults] = useState<ScannedFood[]>([]);
@@ -156,6 +190,9 @@ export function MealScannerSheet({
       setText("");
       setNote("");
       setLastScan(null);
+      setPhotos([]);
+      setImporting(false);
+      setLookingUp(null);
       setSearchQ("");
       setSearchResults([]);
       setSavedIds({});
@@ -192,13 +229,39 @@ export function MealScannerSheet({
   );
 
   const onShutter = useCallback(() => {
-    const frame = captureFrame(1280, 0.85);
+    const frame = captureFrame(1280, 0.75);
     if (!frame) { setError("Camera not ready yet."); return; }
     haptic("light");
-    setLastScan({ kind: "image", data: frame });
-    const ctx = note.trim() || undefined;
-    void runAnalyze((signal) => scanImage(frame, { cohereKey, note: ctx }, signal));
-  }, [captureFrame, runAnalyze, cohereKey, note]);
+    setError(null);
+    setPhotos((prev) => (prev.length < MAX_PHOTOS ? [...prev, frame] : prev));
+  }, [captureFrame]);
+
+  const onPickFiles = useCallback(async (files: File[]) => {
+    const room = MAX_PHOTOS - photos.length;
+    if (files.length === 0 || room <= 0) return;
+    setImporting(true);
+    setError(null);
+    const results = await Promise.allSettled(files.slice(0, room).map((file) => photoToJpeg(file)));
+    const added = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+    setPhotos((prev) => [...prev, ...added].slice(0, MAX_PHOTOS));
+    if (added.length < results.length) setError("One of those files couldn't be opened as a photo.");
+    else if (files.length > room) setError(`Only ${MAX_PHOTOS} photos fit in one scan, so the rest were left out.`);
+    setImporting(false);
+  }, [photos.length]);
+
+  const onAnalyzePhotos = useCallback(() => {
+    if (photos.length === 0) return;
+    haptic("light");
+    setLastScan({ kind: "photos" });
+    const context = note.trim() || undefined;
+    void runAnalyze((signal) => scanImages(photos, { cohereKey, note: context }, signal));
+  }, [photos, runAnalyze, cohereKey, note]);
+
+  const addAngle = () => {
+    setMode("photo");
+    setPhase("capture");
+    setError(null);
+  };
 
   const onAnalyzeText = useCallback(() => {
     if (text.trim().length < 2) return;
@@ -222,13 +285,13 @@ export function MealScannerSheet({
     if (!lastScan) return;
     haptic("light");
     const ctx = note.trim();
-    if (lastScan.kind === "image") {
-      void runAnalyze((signal) => scanImage(lastScan.data, { cohereKey, note: ctx || undefined }, signal));
+    if (lastScan.kind === "photos") {
+      void runAnalyze((signal) => scanImages(photos, { cohereKey, note: ctx || undefined }, signal));
     } else {
-      const combined = ctx ? `${lastScan.data} — ${ctx}` : lastScan.data;
+      const combined = ctx ? `${lastScan.data}, ${ctx}` : lastScan.data;
       void runAnalyze((signal) => scanText(combined, { cohereKey }, signal));
     }
-  }, [lastScan, note, runAnalyze, cohereKey]);
+  }, [lastScan, photos, note, runAnalyze, cohereKey]);
 
   const appendContext = (chip: string) =>
     setNote((prev) => (prev.toLowerCase().includes(chip.toLowerCase()) ? prev : prev.trim() ? `${prev.trim()}, ${chip}` : chip));
@@ -327,6 +390,8 @@ export function MealScannerSheet({
         return {
           ...f,
           grams: g,
+          portionSet: true,
+          ...(f.range && f.grams > 0 ? { range: { ...f.range, low: Math.round(f.range.low * (g / f.grams)), high: Math.round(f.range.high * (g / f.grams)) } } : {}),
           calories: Math.round(f.per100.calories * k),
           protein: Math.round(f.per100.protein * k),
           carbs: Math.round(f.per100.carbs * k),
@@ -336,9 +401,35 @@ export function MealScannerSheet({
     );
 
   const editMacro = (id: string, key: "calories" | "protein" | "carbs" | "fat", val: number) =>
-    setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, [key]: Math.max(0, val) } : f)));
+    setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, [key]: Math.max(0, val), ...(key === "calories" ? { edited: true } : {}) } : f)));
   const setName = (id: string, name: string) =>
     setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, name } : f)));
+  const lookUpAgain = async (f: EditableFood) => {
+    const name = f.name.trim();
+    if (name.length < 2) return;
+    setLookingUp(f.id);
+    setError(null);
+    try {
+      const { item } = await lookupFoodData(name, f.grams);
+      if (!item?.evidence || !item.grams) {
+        setError(`No food database lists "${name}". Try a simpler name or edit the numbers yourself.`);
+        return;
+      }
+      const found = item.evidence;
+      const next = toEditable(item, menu);
+      setFoods((prev) => prev.map((food) => (food.id !== f.id ? food : {
+        ...food,
+        calories: next.calories, protein: next.protein, carbs: next.carbs, fat: next.fat,
+        grams: next.grams, per100: next.per100, match: next.match,
+        lookedUpName: name, edited: false, grounded: true, confidence: undefined, range: undefined,
+        evidence: { ...f.evidence, ...found, photos: f.evidence?.photos ?? 0, grams: f.evidence?.grams ?? found.grams, confidence: undefined },
+      })));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Lookup failed.");
+    } finally {
+      setLookingUp(null);
+    }
+  };
   const setQty = (id: string, qty: string) =>
     setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, qty } : f)));
   const setPrice = (id: string, price: number) =>
@@ -363,6 +454,14 @@ export function MealScannerSheet({
       const totalGrams = prev.every((f) => f.grams > 0)
         ? prev.reduce((g, f) => g + f.grams * f.servings, 0)
         : 0;
+      const ranges = prev.map((f) => ({ f, range: rangeOf(f) }));
+      const range = ranges.some((r) => r.range)
+        ? {
+            low: Math.round(ranges.reduce((t, { f, range: r }) => t + (r?.low ?? f.calories) * f.servings, 0)),
+            high: Math.round(ranges.reduce((t, { f, range: r }) => t + (r?.high ?? f.calories) * f.servings, 0)),
+            verdict: overallVerdict(ranges.flatMap(({ f, range: r }) => (r ? [{ calories: f.calories * f.servings, verdict: r.verdict }] : []))),
+          }
+        : undefined;
       const names = prev.map((f) => f.name).filter(Boolean);
       const name = names.length <= 2 ? names.join(" + ") : `${names.slice(0, 2).join(", ")} +${names.length - 2} more`;
       haptic("medium");
@@ -392,6 +491,7 @@ export function MealScannerSheet({
         price: prev.reduce((s, f) => s + f.price * f.servings, 0),
         funding: prev.find((f) => f.funding !== "unknown")?.funding ?? "unknown",
         isCustom: true,
+        ...(range ? { range } : {}),
       }];
     });
 
@@ -404,6 +504,16 @@ export function MealScannerSheet({
     }),
     { calories: 0, protein: 0, carbs: 0, fat: 0 },
   );
+
+  const rated = foods.flatMap((f) => {
+    const range = rangeOf(f);
+    return range ? [{ calories: f.calories * f.servings, verdict: range.verdict }] : [];
+  });
+  const mealRange = rated.length > 0 ? {
+    low: foods.reduce((sum, f) => sum + (rangeOf(f)?.low ?? f.calories) * f.servings, 0),
+    high: foods.reduce((sum, f) => sum + (rangeOf(f)?.high ?? f.calories) * f.servings, 0),
+    verdict: overallVerdict(rated),
+  } : null;
 
   const applyCampus = (id: string) =>
     setFoods((prev) =>
@@ -424,6 +534,8 @@ export function MealScannerSheet({
           price: m.price,
           isCustom: false,
           match: null,
+          evidence: undefined,
+          range: undefined,
         };
       }),
     );
@@ -435,9 +547,10 @@ export function MealScannerSheet({
     try {
       for (const f of foods) {
         const m = f.servings;
+        const range = rangeOf(f);
         await logFoodItem(handle.db, handle.uid, day, {
           name: f.name,
-          description: f.servingDescription ? `${f.servingDescription} · scanned` : "Scanned",
+          description: [f.servingDescription, "scanned", range ? `likely ${Math.round(range.low * m)} to ${Math.round(range.high * m)} kcal` : ""].filter(Boolean).join(" · "),
           calories: Math.round(f.calories * m),
           protein_grams: Math.round(f.protein * m),
           carbs_grams: Math.round(f.carbs * m),
@@ -535,10 +648,17 @@ export function MealScannerSheet({
                   <p className="text-[14px] font-bold text-white">
                     {status === "denied" ? "Camera access blocked" : "Camera unavailable"}
                   </p>
-                  <p className="mt-1 text-[12px] text-white/70">Use “Type it” to describe your meal instead.</p>
-                  <button onClick={() => { setMode("text"); }} className="press mt-4 rounded-full bg-accent px-4 py-2 text-[13px] font-bold text-accent-contrast">
-                    Type it instead
-                  </button>
+                  <p className="mt-1 text-[12px] text-white/70">{mode === "photo" ? "Attach photos you already took, or describe the meal." : "Describe the meal instead."}</p>
+                  <div className="mt-4 flex justify-center gap-2">
+                    {mode === "photo" && (
+                      <button onClick={() => fileRef.current?.click()} className="press rounded-full bg-accent px-4 py-2 text-[13px] font-bold text-accent-contrast">
+                        Attach photos
+                      </button>
+                    )}
+                    <button onClick={() => { setMode("text"); }} className="press rounded-full bg-white/20 px-4 py-2 text-[13px] font-bold text-white">
+                      Type it
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -547,7 +667,7 @@ export function MealScannerSheet({
 
         {mode === "search" && phase === "capture" && (
           <div className="absolute inset-0 flex flex-col bg-bg px-5 py-5">
-            <p className="text-[13px] text-ink-soft">Search a worldwide food database — branded &amp; generic foods.</p>
+            <p className="text-[13px] text-ink-soft">Search branded and generic foods.</p>
             <form onSubmit={(e) => { e.preventDefault(); onSearch(); }} className="relative mt-3">
               <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint" />
               <input
@@ -616,7 +736,7 @@ export function MealScannerSheet({
           <div className="absolute inset-0 grid place-items-center bg-bg">
             <div className="text-center">
               <Loader2 className="mx-auto size-7 animate-spin text-accent" />
-              <p className="mt-3 text-[13px] font-semibold text-ink-soft">Reading your meal…</p>
+              <p className="mt-3 text-[13px] font-semibold text-ink-soft">Reading your meal and checking food databases…</p>
             </div>
           </div>
         )}
@@ -638,6 +758,15 @@ export function MealScannerSheet({
                     </span>
                     <span className="font-display text-[20px] font-extrabold text-ink">{Math.round(mealTotal.calories)}<span className="text-[11px] font-bold text-ink-faint"> kcal</span></span>
                   </div>
+                  {mealRange && (
+                    <div className="mt-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-bold text-ink">Likely {Math.round(mealRange.low)} to {Math.round(mealRange.high)} kcal</span>
+                        <VerdictChip verdict={mealRange.verdict} />
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-snug text-ink-soft">{VERDICT_TEXT[mealRange.verdict]}</p>
+                    </div>
+                  )}
                   <div className="mt-1 flex gap-3 text-[12px] font-semibold text-ink-soft">
                     <span className="text-protein">{Math.round(mealTotal.protein)}g P</span>
                     <span className="text-carbs">{Math.round(mealTotal.carbs)}g C</span>
@@ -659,7 +788,7 @@ export function MealScannerSheet({
                     <AlertTriangle className="size-4 shrink-0" /> This breaks one of your food rules
                   </p>
                   <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">
-                    {dietaryAssessment.reasons.join(" · ")}. Log it anyway if you ate it — your history should match what you actually had.
+                    {dietaryAssessment.reasons.join(" · ")}. Log it anyway if you ate it, so your history stays accurate.
                   </p>
                 </div>
               )}
@@ -671,6 +800,21 @@ export function MealScannerSheet({
                   <p className="mt-1 text-[11px] leading-relaxed text-ink-soft">
                     Check the ingredients before you eat. You can still log it either way.
                   </p>
+                </div>
+              )}
+              {error && <p role="alert" className="rounded-[14px] bg-danger/10 px-4 py-2.5 text-[12px] font-semibold text-danger">{error}</p>}
+              {lastScan?.kind === "photos" && photos.length > 0 && (
+                <div className="glass-panel flex items-center gap-3 rounded-[18px] p-3">
+                  <div className="flex shrink-0 gap-1.5">
+                    {photos.map((photo, i) => (
+                      <img key={i} src={photo} alt={`Meal photo ${i + 1}`} className="size-12 rounded-[10px] object-cover" />
+                    ))}
+                  </div>
+                  {photos.length < MAX_PHOTOS && (
+                    <button onClick={addAngle} className="press flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[12px] bg-surface-2 px-2 py-2.5 text-[12px] font-bold text-accent-ink">
+                      <ImagePlus className="size-3.5 shrink-0" /> Add {pantryMode ? "photo" : "angle"}
+                    </button>
+                  )}
                 </div>
               )}
               {lastScan && (
@@ -722,7 +866,7 @@ export function MealScannerSheet({
                         <input
                           value={f.qty}
                           onChange={(e) => setQty(f.id, e.target.value)}
-                          placeholder="Quantity (optional) — e.g. 2 cans, half a bag"
+                          placeholder="Quantity (optional), e.g. 2 cans, half a bag"
                           className="mt-0.5 w-full bg-transparent text-[12px] text-ink-soft outline-none placeholder:text-ink-faint"
                         />
                       </div>
@@ -731,6 +875,7 @@ export function MealScannerSheet({
                   );
                 }
                 const m = f.servings;
+                const assessment = assessFood(f);
                 return (
                   <div key={f.id} className="glass-panel rounded-[18px] p-3.5">
                     <div className="flex items-start justify-between gap-2">
@@ -744,8 +889,8 @@ export function MealScannerSheet({
                         <p className="mt-0.5 text-[11px] text-ink-faint">
                           {f.isCustom ? (f.servingDescription || "Estimated") : f.locationName}
                           {!f.isCustom && f.price > 0 ? ` · $${f.price.toFixed(2)}` : ""}
-                          {f.isCustom ? (f.grounded ? " · matched to food data" : " · estimated") : ""}
-                          {f.confidence != null && f.confidence < 0.5 ? " · low confidence — tap to edit" : ""}
+                          {f.isCustom ? (f.grounded ? " · matched to food data" : f.edited ? " · edited by you" : " · estimated") : ""}
+                          {f.price > 0 && f.isCustom ? ` · $${f.price.toFixed(2)}` : ""}
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -763,6 +908,17 @@ export function MealScannerSheet({
                       </div>
                     </div>
 
+                    {f.evidence && f.name.trim().length > 1 && f.name.trim() !== f.lookedUpName && (
+                      <button
+                        onClick={() => void lookUpAgain(f)}
+                        disabled={lookingUp !== null}
+                        className="press mt-2 flex w-full items-center justify-center gap-1.5 rounded-[10px] bg-accent px-2.5 py-2 text-[11px] font-bold text-accent-contrast disabled:opacity-60"
+                      >
+                        <RefreshCw className={`size-3 shrink-0 ${lookingUp === f.id ? "animate-spin" : ""}`} />
+                        <span className="truncate">{lookingUp === f.id ? "Looking it up…" : `Update calories for ${f.name.trim()}`}</span>
+                      </button>
+                    )}
+
                     {f.match && (
                       <button
                         onClick={() => applyCampus(f.id)}
@@ -770,7 +926,7 @@ export function MealScannerSheet({
                       >
                         <MapPin className="size-3 shrink-0" />
                         <span className="flex-1 truncate">
-                          Also at {f.match.location_name}{f.match.price > 0 ? ` · $${f.match.price.toFixed(2)}` : ""} — use exact campus nutrition
+                          Also at {f.match.location_name}{f.match.price > 0 ? ` · $${f.match.price.toFixed(2)}` : ""}. Use the menu&apos;s nutrition
                         </span>
                       </button>
                     )}
@@ -820,6 +976,9 @@ export function MealScannerSheet({
                         ),
                       )}
                     </div>
+                    {f.evidence && assessment && (
+                      <EstimateCheck assessment={assessment} evidence={f.evidence} grams={f.grams} portionSet={Boolean(f.portionSet)} />
+                    )}
                     {m !== 1 && (
                       <p className="mt-1.5 flex items-center justify-center gap-1 text-[11px] font-semibold text-ink-soft">
                         <Flame className="size-3 text-flame" /> {Math.round(f.calories * m)} kcal total · {Math.round(f.protein * m)}g protein
@@ -879,7 +1038,7 @@ export function MealScannerSheet({
                 <Plus className="size-3.5" /> Add an item manually
               </button>
               <button
-                onClick={() => { setPhase("capture"); setFoods([]); setIngredients([]); setError(null); }}
+                onClick={() => { setPhase("capture"); setFoods([]); setIngredients([]); setPhotos([]); setError(null); }}
                 className="press flex items-center justify-center gap-1.5 rounded-[14px] bg-surface-2 py-2.5 text-[13px] font-bold text-ink-soft"
               >
                 <RotateCcw className="size-3.5" /> Scan again
@@ -896,6 +1055,15 @@ export function MealScannerSheet({
         )}
       </div>
 
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
+        multiple
+        className="hidden"
+        onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; void onPickFiles(files); }}
+      />
+
       {cameraMode && phase === "capture" && mode === "photo" && (
         <div className="flex flex-col items-center gap-3 px-4 pb-[max(env(safe-area-inset-bottom),20px)] pt-4">
           <div className="flex w-full items-center gap-2 rounded-full bg-white/10 px-3.5 py-2 backdrop-blur-md">
@@ -904,7 +1072,7 @@ export function MealScannerSheet({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               maxLength={160}
-              placeholder="Add context — portion size, no oil, whole plate…"
+              placeholder="Add details: portion size, no oil, sauce"
               className="w-full bg-transparent text-[13px] text-white outline-none placeholder:text-white/50"
             />
             {note && (
@@ -913,15 +1081,46 @@ export function MealScannerSheet({
               </button>
             )}
           </div>
-          <button
-            onClick={onShutter}
-            disabled={status !== "active"}
-            aria-label="Capture"
-            className="press grid size-[68px] place-items-center rounded-full bg-white disabled:opacity-40"
-          >
-            <span className="size-14 rounded-full ring-4 ring-ink/20" />
-          </button>
-          <p className="text-[11px] text-white/55">Frame the whole plate · tap to scan everything</p>
+          {photos.length > 0 && (
+            <div className="flex w-full items-center gap-2">
+              {photos.map((photo, i) => (
+                <div key={i} className="relative shrink-0">
+                  <img src={photo} alt={`Photo ${i + 1}`} className="size-14 rounded-[12px] border-2 border-white/70 object-cover" />
+                  <button onClick={() => setPhotos((prev) => prev.filter((_, index) => index !== i))} aria-label={`Remove photo ${i + 1}`} className="absolute -right-1.5 -top-1.5 grid size-6 place-items-center rounded-full bg-black text-white ring-1 ring-white/60">
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+              <p className="min-w-0 flex-1 text-[11px] leading-snug text-white/75">
+                {photos.length >= MAX_PHOTOS ? "That's the most one scan can use." : pantryMode ? "Add another shelf or bag if you need to." : photos.length === 1 ? "Add a side view to help judge how deep the food is." : "Add another angle or analyze these."}
+              </p>
+            </div>
+          )}
+          <div className="grid w-full grid-cols-3 items-center">
+            <button
+              onClick={() => fileRef.current?.click()}
+              disabled={importing || photos.length >= MAX_PHOTOS}
+              className="press flex flex-col items-center gap-1 justify-self-start rounded-[14px] bg-white/15 px-3.5 py-2 text-[11px] font-bold text-white disabled:opacity-40"
+            >
+              {importing ? <Loader2 className="size-5 animate-spin" /> : <Images className="size-5" />} Attach
+            </button>
+            <button
+              onClick={onShutter}
+              disabled={status !== "active" || photos.length >= MAX_PHOTOS}
+              aria-label="Take photo"
+              className="press grid size-[68px] place-items-center justify-self-center rounded-full bg-white disabled:opacity-40"
+            >
+              <span className="size-14 rounded-full ring-4 ring-ink/20" />
+            </button>
+            <button
+              onClick={onAnalyzePhotos}
+              disabled={photos.length === 0 || importing}
+              className="press justify-self-end rounded-[14px] bg-accent px-3.5 py-3 text-[12px] font-bold text-accent-contrast disabled:opacity-40"
+            >
+              Analyze{photos.length > 0 ? ` ${photos.length}` : ""}
+            </button>
+          </div>
+          {photos.length === 0 && <p className="text-[11px] text-white/70">{pantryMode ? "Take or attach up to 4 photos" : "Fit the whole plate in. A fork or hand in frame helps with size."}</p>}
         </div>
       )}
 

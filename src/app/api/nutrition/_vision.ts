@@ -9,7 +9,9 @@ export interface RawFood {
   fat: number;
   servingDescription?: string;
   confidence?: number;
-  grounded?: boolean;
+  gramsLow?: number;
+  gramsHigh?: number;
+  scaleCue?: string;
 }
 export interface VisionResult {
   items: RawFood[];
@@ -25,16 +27,25 @@ const PROMPT = [
   "utensil, hand, or packaging. Account for cooking method and visible oils or sauces.",
   "Prefer realistic restaurant/dining-hall portions over textbook serving sizes.",
   "grams is the single most important number you return — be as accurate as you can.",
-  "Still fill in calories/protein/carbs/fat as your best estimate; they are used only as a fallback.",
+  "gramsLow and gramsHigh are the lightest and heaviest weights you would find believable. Widen them when the",
+  "depth, the container size, or hidden layers are unclear, and tighten them when the scale is obvious.",
+  'scaleCue names what you judged size from in a few words, e.g. "fork and dinner plate", or "" if nothing helped.',
+  "Still fill in calories/protein/carbs/fat as your best estimate; judge them on your own, because they are compared against databases.",
   "servingDescription MUST include the gram weight in parentheses,",
   'e.g. "1 medium banana (118 g)" or "1.5 cups fried rice (320 g)".',
   "Return STRICT JSON ONLY, no prose, matching exactly:",
-  '{"items":[{"name":string,"grams":number,"calories":number,"protein":number,"carbs":number,"fat":number,"servingDescription":string,"confidence":number}],"ingredients":[string]}',
+  '{"items":[{"name":string,"grams":number,"calories":number,"protein":number,"carbs":number,"fat":number,"servingDescription":string,"confidence":number,"gramsLow":number,"gramsHigh":number,"scaleCue":string}],"ingredients":[string]}',
   "calories is kcal; protein/carbs/fat are grams; confidence is 0..1.",
   "ingredients is a flat list of the main components you can identify across all items.",
   "IMPORTANT: if the user input states a specific weight, portion, brand, or preparation,",
   "treat it as AUTHORITATIVE and match it.",
   "If you cannot identify any food, return {\"items\":[],\"ingredients\":[]}.",
+].join(" ");
+
+const MULTI_PHOTO = [
+  "There are several photos. Treat them as different angles of the same meal unless they clearly show different food.",
+  "A food that appears in more than one photo is ONE item, so never count it twice.",
+  "Use top-down photos for area and side photos for height and depth, then combine them into one weight.",
 ].join(" ");
 
 function fallbackProvider(): string {
@@ -68,9 +79,12 @@ function coerce(parsed: unknown): VisionResult {
           carbs: Math.round(num(r.carbs)),
           fat: Math.round(num(r.fat)),
           servingDescription: r.servingDescription ? String(r.servingDescription).slice(0, 100) : undefined,
+          gramsLow: num(r.gramsLow) || undefined,
+          gramsHigh: num(r.gramsHigh) || undefined,
+          scaleCue: typeof r.scaleCue === "string" && r.scaleCue.trim() ? r.scaleCue.trim().slice(0, 80) : undefined,
           confidence: typeof r.confidence === "number" ? Math.max(0, Math.min(1, r.confidence)) : undefined,
         };
-      }).filter((i) => i.name)
+      }).filter((i) => i.name).slice(0, 20)
     : [];
   const ingredients: string[] = Array.isArray(obj.ingredients)
     ? obj.ingredients.map((s) => String(s).slice(0, 60)).filter(Boolean).slice(0, 40)
@@ -124,18 +138,19 @@ async function postJsonRetry(url: string, init: RequestInit): Promise<unknown> {
   throw new UpstreamError(429, "Vision provider is rate-limited. Try again shortly.");
 }
 
-function promptWith(text: string | null): string {
+function promptWith(text: string | null, photos: number): string {
+  const base = photos > 1 ? `${PROMPT} ${MULTI_PHOTO}` : PROMPT;
   return text
-    ? `${PROMPT}\n\nUser input / context (use it — it may state portion size, preparation, or exactly what's in frame): ${text}`
-    : PROMPT;
+    ? `${base}\n\nUser input / context (use it — it may state portion size, preparation, or exactly what's in frame): ${text}`
+    : base;
 }
 
-async function callGemini(imageB64: string | null, text: string | null): Promise<VisionResult> {
+async function callGemini(images: string[], text: string | null): Promise<VisionResult> {
   const key = process.env.GEMINI_API_KEY!;
   const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
-  const parts: unknown[] = [{ text: promptWith(text) }];
-  if (imageB64) {
-    const { data, mime } = rawBase64(imageB64);
+  const parts: unknown[] = [{ text: promptWith(text, images.length) }];
+  for (const image of images) {
+    const { data, mime } = rawBase64(image);
     parts.push({ inline_data: { mime_type: mime, data } });
   }
   const json = (await postJsonRetry(
@@ -153,15 +168,15 @@ async function callGemini(imageB64: string | null, text: string | null): Promise
   return coerce(extractJsonObject(out));
 }
 
-async function callClaude(imageB64: string | null, text: string | null): Promise<VisionResult> {
+async function callClaude(images: string[], text: string | null): Promise<VisionResult> {
   const key = process.env.ANTHROPIC_API_KEY!;
   const model = process.env.ANTHROPIC_MODEL || "claude-opus-4-8";
   const content: unknown[] = [];
-  if (imageB64) {
-    const { data, mime } = rawBase64(imageB64);
+  for (const image of images) {
+    const { data, mime } = rawBase64(image);
     content.push({ type: "image", source: { type: "base64", media_type: mime, data } });
   }
-  content.push({ type: "text", text: promptWith(text) });
+  content.push({ type: "text", text: promptWith(text, images.length) });
   const json = (await postJsonRetry("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -169,29 +184,29 @@ async function callClaude(imageB64: string | null, text: string | null): Promise
       "x-api-key": key,
       "anthropic-version": "2023-06-01",
     },
-    body: JSON.stringify({ model, max_tokens: 1024, temperature: 0.2, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: "user", content }] }),
   })) as { content?: { text?: string }[] };
   const out = json.content?.map((c) => c.text || "").join("") ?? "";
   return coerce(extractJsonObject(out));
 }
 
-function multimodalContent(imageB64: string | null, text: string | null): unknown[] {
-  const content: unknown[] = [{ type: "text", text: promptWith(text) }];
-  if (imageB64) {
-    const url = imageB64.startsWith("data:") ? imageB64 : `data:image/jpeg;base64,${imageB64}`;
+function multimodalContent(images: string[], text: string | null): unknown[] {
+  const content: unknown[] = [{ type: "text", text: promptWith(text, images.length) }];
+  for (const image of images) {
+    const url = image.startsWith("data:") ? image : `data:image/jpeg;base64,${image}`;
     content.push({ type: "image_url", image_url: { url } });
   }
   return content;
 }
 
-async function callCohere(apiKey: string, imageB64: string | null, text: string | null): Promise<VisionResult> {
+async function callCohere(apiKey: string, images: string[], text: string | null): Promise<VisionResult> {
   const model = process.env.COHERE_VISION_MODEL || "command-a-vision-07-2025";
   const json = (await postJsonRetry("https://api.cohere.com/v2/chat", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      messages: [{ role: "user", content: multimodalContent(imageB64, text) }],
+      messages: [{ role: "user", content: multimodalContent(images, text) }],
       temperature: 0.2,
       response_format: { type: "json_object" },
     }),
@@ -200,28 +215,28 @@ async function callCohere(apiKey: string, imageB64: string | null, text: string 
   return coerce(extractJsonObject(out));
 }
 
-function fallbackVision(imageB64: string | null, text: string | null): Promise<VisionResult> {
+function fallbackVision(images: string[], text: string | null): Promise<VisionResult> {
   const p = fallbackProvider();
-  if (p === "claude") return callClaude(imageB64, text);
-  return callGemini(imageB64, text);
+  if (p === "claude") return callClaude(images, text);
+  return callGemini(images, text);
 }
 
 export async function visionAnalyze(opts: {
-  imageB64?: string;
+  images?: string[];
   text?: string;
   note?: string;
   cohereKey?: string;
 }): Promise<VisionResult> {
-  const image = opts.imageB64 ?? null;
+  const images = opts.images ?? [];
   const text = [opts.text, opts.note].map((s) => s?.trim()).filter(Boolean).join(" — ") || null;
   let lastErr: unknown;
 
   if (opts.cohereKey) {
-    try { return await callCohere(opts.cohereKey, image, text); }
+    try { return await callCohere(opts.cohereKey, images, text); }
     catch (e) { lastErr = e; }
   }
   if (fallbackConfigured()) {
-    try { return await fallbackVision(image, text); }
+    try { return await fallbackVision(images, text); }
     catch (e) { lastErr = e; }
   }
 
@@ -273,7 +288,7 @@ async function rawClaude(prompt: string, imageB64: string | null): Promise<strin
   const json = (await postJsonRetry("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model, max_tokens: 1500, temperature: 0.3, messages: [{ role: "user", content }] }),
+    body: JSON.stringify({ model, max_tokens: 1500, messages: [{ role: "user", content }] }),
   })) as { content?: { text?: string }[] };
   return json.content?.map((c) => c.text || "").join("") ?? "";
 }

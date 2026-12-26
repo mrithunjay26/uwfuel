@@ -1,4 +1,8 @@
+import { foodTokens } from "./_match";
+
 export interface FoodFacts {
+  food: string;
+  exact: boolean;
   kcal: number;
   protein: number;
   carbs: number;
@@ -150,12 +154,6 @@ const ALIASES: Record<string, string> = {
   "vegetables": "mixed vegetables",
 };
 
-const STOP = new Set([
-  "a", "an", "the", "of", "with", "and", "or", "in", "on", "fresh", "hot", "cold",
-  "small", "medium", "large", "side", "plate", "bowl", "cup", "serving", "portion",
-  "grilled", "baked", "roasted", "steamed", "fried", "cooked", "raw", "homemade",
-]);
-
 function normalize(text: string): string {
   return String(text || "")
     .toLowerCase()
@@ -165,45 +163,28 @@ function normalize(text: string): string {
     .trim();
 }
 
-function tokens(text: string): string[] {
-  return normalize(text)
-    .split(" ")
-    .map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w))
-    .filter((w) => w && !STOP.has(w));
-}
-
-function toFacts(row: Row): FoodFacts {
-  return { kcal: row[0], protein: row[1], carbs: row[2], fat: row[3], portion: row[4] };
+function toFacts(food: string, exact: boolean): FoodFacts {
+  const [kcal, protein, carbs, fat, portion] = TABLE[food];
+  return { food, exact, kcal, protein, carbs, fat, portion };
 }
 
 export function lookupFood(name: string): FoodFacts | null {
   const norm = normalize(name);
   if (!norm) return null;
+  if (TABLE[norm]) return toFacts(norm, true);
+  if (ALIASES[norm]) return toFacts(ALIASES[norm], true);
 
-  if (TABLE[norm]) return toFacts(TABLE[norm]);
-  if (ALIASES[norm] && TABLE[ALIASES[norm]]) return toFacts(TABLE[ALIASES[norm]]);
-
-  const want = tokens(name);
+  const want = foodTokens(name);
   if (want.length === 0) return null;
-  const wantSet = new Set(want);
+  const head = want[want.length - 1];
+  const wanted = new Set(want);
 
-  let best: { key: string; score: number } | null = null;
-  for (const key of Object.keys(TABLE)) {
-    const keyTokens = tokens(key);
-    if (keyTokens.length === 0) continue;
-    let hits = 0;
-    for (const kt of keyTokens) if (wantSet.has(kt)) hits++;
-    if (hits === 0) continue;
-    const score = hits / keyTokens.length + hits / want.length;
-    if (!best || score > best.score) best = { key, score };
+  let best: { food: string; exact: boolean; score: number } | null = null;
+  for (const [key, food] of [...Object.keys(TABLE).map((k) => [k, k]), ...Object.entries(ALIASES)]) {
+    const have = foodTokens(key);
+    if (!have.includes(head) || !have.every((word) => wanted.has(word))) continue;
+    const score = have.length * 100 + (norm.includes(key) ? key.length : 0);
+    if (!best || score > best.score) best = { food, score, exact: have.length === wanted.size };
   }
-  if (best && best.score >= 1) return toFacts(TABLE[best.key]);
-
-  for (const [alias, target] of Object.entries(ALIASES)) {
-    const at = tokens(alias);
-    if (at.length > 0 && at.every((t) => wantSet.has(t)) && TABLE[target]) {
-      return toFacts(TABLE[target]);
-    }
-  }
-  return null;
+  return best ? toFacts(best.food, best.exact) : null;
 }
