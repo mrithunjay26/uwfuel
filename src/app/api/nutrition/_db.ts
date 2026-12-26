@@ -1,7 +1,7 @@
 import type { ScannedFood } from "@/lib/nutrition/scan";
 import type { RawFood } from "./_vision";
 import { lookupFood } from "./_foods";
-import { bestFoodMatch } from "./_match";
+import { bestFoodMatch, cookedQuery } from "./_match";
 import { findConsensus, scalePer100, type EstimateEvidence, type NutritionReference, type Per100 } from "@/lib/nutrition/evidence";
 
 const memo = new Map<string, { at: number; value: unknown }>();
@@ -168,7 +168,7 @@ export async function fdcSearch(query: string): Promise<ScannedFood[]> {
 const PORTION_FALLBACK = 150;
 
 async function fdcReference(id: "usda" | "usda_survey", name: string): Promise<NutritionReference | null> {
-  const foods = await fdcSearchRaw(name, id === "usda" ? "Foundation,SR Legacy" : "Survey (FNDDS)", 15);
+  const foods = await fdcSearchRaw(cookedQuery(name), id === "usda" ? "Foundation,SR Legacy" : "Survey (FNDDS)", 15);
   const rows = foods
     .map((food) => ({ name: String(food.description ?? ""), nutrients: readFdcNutrients(food) }))
     .filter((row) => row.nutrients.kcal > 0);
