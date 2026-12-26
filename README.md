@@ -1,304 +1,197 @@
 # UW Fuel
 
-**A nutrition and fitness companion for University of Washington students.** UW Fuel turns live campus dining data into budget aware AI meal plans, pairs them with a full workout logger and progress tracker, and runs entirely on credentials each student owns. No shared server, no shared quota, no vendor lock in.
+UW Fuel is a nutrition and fitness app for University of Washington students. It reads the live campus dining menu, builds meal plans that fit your budget, logs your workouts, and charts your progress. You bring your own AI key, and you can bring your own database too.
 
-> Live UW dining menus → AI meal plans that fit your budget → a workout logger with a 1,300+ exercise library → progress charts. All in one installable web app.
+Built with Next.js 16 (App Router and Turbopack), React 19, TypeScript, Tailwind CSS v4, Firebase, and Cohere.
 
-Built with **Next.js 16 (App Router + Turbopack), React 19, TypeScript, Tailwind CSS v4, Firebase, and Cohere.**
+## Contents
 
-Repository: https://github.com/mrithunjay26/uwfuels
-
----
-
-## Table of contents
-
-- [Why this exists](#why-this-exists)
-- [Feature tour](#feature-tour)
-- [Architecture at a glance](#architecture-at-a-glance)
-- [Privacy and security model](#privacy-and-security-model)
-- [Tech stack](#tech-stack)
+- [Why I built it](#why-i-built-it)
+- [Features](#features)
+- [How it fits together](#how-it-fits-together)
+- [Privacy and security](#privacy-and-security)
 - [Project structure](#project-structure)
 - [Getting started](#getting-started)
 - [Configuration](#configuration)
-- [How the budget aware planner works](#how-the-budget-aware-planner-works)
+- [How the planner stays on budget](#how-the-planner-stays-on-budget)
+- [How the scanner checks its numbers](#how-the-scanner-checks-its-numbers)
+- [How moving a training day works](#how-moving-a-training-day-works)
 - [Data sources](#data-sources)
-- [Engineering highlights](#engineering-highlights)
-- [Roadmap](#roadmap)
-- [About the author](#about-the-author)
+- [Author](#author)
 - [License and disclaimer](#license-and-disclaimer)
 
----
+## Why I built it
 
-## Why this exists
+Eating well on a student meal plan is hard. Dining dollars run out before the month does, it's never obvious what is open or what fits your macros, and most nutrition apps have never heard of a campus dining hall. UW Fuel works from the real Housing and Food Services menu, with its real prices and hours.
 
-Eating well on a student meal plan is genuinely hard. Dining dollars vanish before the month ends, you never quite know what is open or what fits your macros, and most nutrition apps know nothing about campus dining halls. UW Fuel was built to make the smart choice the easy one, using the real University of Washington Housing and Food Services menu, with real prices and real open hours, plus an AI assistant that respects your wallet and your goals.
+Each student uses their own AI key, so an extra user costs me nothing and nobody shares a quota.
 
-The project also serves as a reference implementation of a **self hostable, bring your own key web app**: every user supplies their own AI key and can optionally connect their own database, so the app costs the maintainer nothing per user and never holds anyone else's secrets.
+## Features
 
----
+### Dining
 
-## Feature tour
+Browse today's menu by location, station, or category, with prices, calories, and estimated macros. Filter by diet, protein, or calories, then tap an item to log it. Open and closed times follow Pacific time wherever you load the app from.
 
-### Campus dining, live
+Items at venues that take online orders have a button that opens Dub Grub. If the scraper saved an `order_url` for the item, the button goes straight to it. Otherwise it opens the storefront and copies the item name for you to search.
 
-- Browse the current UW dining menu by location, station, and category.
-- Real prices, calories, and estimated macros for every item.
-- Open or closed status computed against Pacific time, so availability is correct no matter where you load the app from.
-- Dietary filters (vegan, vegetarian, high protein, low calorie) and search and sort.
-- Tap any item for a full detail sheet with macro rings, then log it in one tap.
+There is also a dorm pantry that suggests recipes from what you have.
 
-### AI meal planner
+### Meal planner
 
-- Generates a full day of meals from **real menu items that actually fit your budget.** It will never inflate a plan past your cap or invent a price (see [how it works](#how-the-budget-aware-planner-works)).
-- Class aware walking routes: pin your buildings and the planner suggests stops timed to your schedule, with one tap Google Maps directions.
-- Save, edit, delete, and reactivate plans from a personal plan library.
-- Log any planned meal straight into your daily journal.
+The planner builds a day of meals from items on the menu, within a budget cap you set. Pin your class buildings and it suggests stops that fit your schedule, with Google Maps directions. You can save, edit, and reuse plans, and log any planned meal from the plan itself.
 
-### Nearby pick
+Nearby pick uses your location, with permission, to find one good item close to you that you can afford right now.
 
-Uses your location (only with permission, computed on device) to surface the single best real food item near you that fits your budget right now, with walking directions and a one tap log.
+### Meal scanner
 
-### Workout logger and trainer
+Take photos, attach ones you already have, or mix the two. One scan can use up to four photos, and a side view helps with how deep the food is.
 
-- A dedicated logger with a calendar, per set weight and reps entry, automatic personal record detection, rep max records, and volume charts per exercise.
-- Specific body parts worked are surfaced on each logged exercise.
-- An AI trainer that builds sessions from a library of **1,300+ exercises** (with animated demos), adds a short form cue to each movement, and exports the session straight into the logger to fill in weights.
+Each item comes back with a likely calorie range, a verdict (sources agree, looks reasonable, or double-check), and a list of what each food database says for that portion. You can fix the grams, rename an item to look it up again, or add another angle. Barcodes, search, and typing a meal in work too.
+
+### Workouts
+
+- Log weight and reps per set, with a calendar, personal records, and volume charts.
+- Keep machine setup and form notes on an exercise. They show up every time that exercise does.
+- Add optional exercises to a training day. They sit in their own section at the bottom of that day's log.
+- Swap today for any day in your split, or for rest, and the days after it follow in order.
+- Ask the AI trainer for a session from a library of 1,300+ exercises with animated demos, then send it to the logger.
 
 ### Progress
 
-Calorie, macro, weight, and spend trends over selectable ranges, an editable food journal, and per day breakdowns.
+Charts for calories, macros, weight, and spending, plus a food journal you can edit.
 
-### Everything else
+UW Fuel installs to your home screen, sends meal reminders, and has light and dark themes. You can sign in with email or Google.
 
-- Email and Google authentication.
-- Light theme by default with a dark mode toggle.
-- Installable PWA with service worker meal reminders and an in app install prompt.
-- A beginner friendly, walkthrough style setup guide built into the app.
+## How it fits together
 
----
+It is one Next.js App Router project with three route groups:
 
-## Architecture at a glance
-
-UW Fuel is a single Next.js App Router application split into three route groups:
-
-| Route group | Purpose | Auth |
+| Route group | What is in it | Sign in |
 | --- | --- | --- |
-| `(public)` | Landing page, setup guide, terms, privacy | None |
-| `(onboarding)` | Welcome, sign up, log in, key and database setup | Partial |
-| `(app)` | Dashboard, menu, plan, chat, workout, log, progress, profile | Required |
+| `(public)` | Setup guide, terms, privacy | No |
+| `(onboarding)` | Welcome, sign up, log in, key and database setup | Partly |
+| `(app)` | Dashboard, menu, pantry, plan, chat, workout, log, progress, profile | Yes |
 
-Data flows through two Firebase Realtime Database projects:
+Menus and the exercise library live in a shared Firebase project that everyone can read. Your own data lives under your account in the shared project, or in your own Firebase project if you connect one.
 
-1. **Shared project (maintainer owned, read only for users):** holds the scraped UW dining menus and the exercise library. Every user reads the same public data.
-2. **Per user data:** stored either in the shared project under a node scoped to the authenticated user, or in the user's own Firebase project if they choose to connect one.
+Screens read the database through typed hooks over Firebase `onValue`, so they update as data changes. Chat, meal plans, and workouts call Cohere from your browser with your key. The meal scanner goes through the app's own `/api/nutrition/*` routes, because it also has to query the food databases.
 
-React talks to the database through a set of typed hooks built on Firebase `onValue`, so screens update reactively as data changes. AI requests are sent **from the browser using the user's own Cohere key**, never proxied through a maintainer server.
+## Privacy and security
 
----
-
-## Privacy and security model
-
-This was a first class design goal, not an afterthought.
-
-- **No secrets in local storage.** A user's Cohere API key and optional personal Firebase config are stored under their authenticated account node in the database, not in `localStorage`. This reduces exposure to cross site scripting.
-- **Per user isolation.** Security rules scope every user to their own subtree. One user can never read another user's data.
-- **Bring your own key.** AI runs on the user's own Cohere key, billed to them, with no shared quota. The maintainer never sees it.
-- **Optional full ownership.** Any user can connect their own Firebase project and own 100% of their data.
-- **Public data stays public.** Dining menus and the exercise library contain no personal information and are read only for everyone.
-
----
-
-## Tech stack
-
-| Layer | Choice |
-| --- | --- |
-| Framework | Next.js 16.2.7 (App Router, Turbopack) |
-| UI runtime | React 19.2 |
-| Language | TypeScript 5 (strict mode) |
-| Styling | Tailwind CSS v4, CSS variable design tokens, custom glassmorphism |
-| Auth and data | Firebase 12 (Authentication + Realtime Database) |
-| AI | Cohere API (client supplied key) |
-| Maps | Leaflet with OpenStreetMap tiles, Google Maps for directions |
-| Icons | lucide-react |
-| Data pipeline | Python scrapers for dining menus and the exercise library |
-| PWA | Web app manifest, service worker, scheduled notifications |
-
----
+- Your Cohere key and Firebase config are encrypted with AES-256-GCM before they are saved, and they are never written to `localStorage`.
+- Security rules limit each account to its own data.
+- Scan photos go to the AI provider that reads them. The food databases only get the food names or the barcode.
+- Menus and exercises contain no personal data.
 
 ## Project structure
 
 ```
 src/
   app/
-    (public)/          Landing, setup guide, terms, privacy
-    (onboarding)/      Welcome, login, signup, key + database setup
-    (app)/             Dashboard, menu, plan, chat, workout, log, progress, profile
-    layout.tsx         Root layout, metadata, theme bootstrap
-    manifest.ts        PWA manifest
-    globals.css        Design tokens and base styles
+    (public)/          Setup guide, terms, privacy
+    (onboarding)/      Welcome, login, signup, key and database setup
+    (app)/             Signed-in screens
+    api/
+      nutrition/       Meal scanner, food search, barcode lookup
+      pantry/          Recipe and ingredient search
+      secure/          Encrypts and decrypts saved keys
   components/
-    app/               Feature components (sheets, modals, maps, cards)
-    docs/              Documentation building blocks for the guide
-    landing/           Marketing landing page
-    onboarding/        Key and database connection forms
-    brand/  system/  ui/   Logo, theme toggle, design primitives
+    app/               Feature components (sheets, maps, cards)
+    docs/              Building blocks for the setup guide
+    landing/           Landing page
+    onboarding/        Key and database forms
+    brand/ system/ ui/ Logo, app shell, design primitives
   lib/
-    ai/                Cohere client, prompt building, plan generation
-    auth/              Auth context
-    config/            Per user config (Cohere key, Firebase) types and storage
-    db/                Paths, types, and CRUD write helpers
-    firebase/          App initialization and connection testing
-    hooks/             Reactive data hooks over Firebase
-    menu/              Menu flattening and filtering
-    theme/             Theme context and pre-paint bootstrap
-    utils/  workout/   Nutrition math, notifications, parsing
+    ai/                Cohere client
+    db/                Paths, types, and write helpers
+    hooks/             Data hooks over Firebase
+    nutrition/         Scan client and estimate checks
+    offline/           Local cache and queued writes
+    planner/           Meal plan generation
+    workout/           Plans, schedule shifts, exercise notes
 ```
-
----
 
 ## Getting started
 
-### Prerequisites
-
-- Node.js 20 or newer
-- A free [Cohere](https://cohere.com) account (for AI features)
-- A [Firebase](https://firebase.google.com) project with Authentication and Realtime Database enabled
-
-### Install and run
+You need Node.js 20 or newer, a free [Cohere](https://cohere.com) account for the AI features, and a [Firebase](https://firebase.google.com) project with Authentication and Realtime Database turned on.
 
 ```bash
-git clone https://github.com/mrithunjay26/uwfuels.git
-cd uwfuels
+git clone https://github.com/mrithunjay26/uwfuel.git
+cd uwfuel
 npm install
+cp .env.example .env.local
 npm run dev
 ```
 
-Open http://localhost:3000 and follow the in app setup guide.
+Fill in `.env.local`, open http://localhost:3000, and follow the setup guide in the app.
 
-### Build for production
-
-```bash
-npm run build
-npm run start
-```
-
-### Scripts
-
-| Command | Description |
+| Command | What it does |
 | --- | --- |
-| `npm run dev` | Start the development server (Turbopack) |
-| `npm run build` | Production build |
-| `npm run start` | Serve the production build |
-| `npm run lint` | Run ESLint |
-
----
+| `npm run dev` | Starts the development server |
+| `npm run build` | Builds for production |
+| `npm run start` | Serves the production build |
+| `npm run lint` | Runs ESLint |
 
 ## Configuration
 
-UW Fuel is configured by the user inside the app, not through build time secrets. After signing up:
+### In the app
 
-1. **Add your Cohere key.** Go to Profile, then AI key, paste your key, test it, and save. This unlocks the chat, meal planner, and workout generator.
-2. **(Optional) Connect your own database.** Go to Profile, then Data Storage, and paste your own Firebase config to store your personal data in your own project. If you skip this, your data lives in the shared project isolated to your account.
+Go to Profile, then AI key, and paste your Cohere key. That unlocks chat, the meal planner, the workout generator, and photo scanning. To keep your data in your own Firebase project, go to Profile, then Data Storage. You can skip that step.
 
-The in app setup guide walks through both steps in plain language, including how to create a free Cohere key and a Firebase Realtime Database.
+### On the server
 
-The shared dining project is configured through public environment variables (it holds only public, read only data). See `src/lib/firebase` for the initialization pattern.
-
-### Meal scanner (camera, barcode, type-it)
-
-Photo + "type-it" analysis is powered by **the user's own free keys**, so **nobody pays out of
-pocket**. The server route tries them in order:
-
-1. **Cohere** (Command A Vision) — the same key set in Profile → AI key.
-2. **Groq** (free, generous) — an optional key added in **Profile → Meal scanner key**.
-3. A server-side fallback provider (`VISION_PROVIDER`), used only if neither user key is present.
-
-Both user keys live per-account in the same place as the Cohere key (`users/{uid}/account`). They're
-sent to our own `/api/nutrition/*` route (same origin), which calls the provider, then grounds the
-numbers via USDA FDC. Copy `.env.example` to `.env.local` and set:
-
-| Variable | Purpose |
+| Variable | What it does |
 | --- | --- |
-| `NEXT_PUBLIC_SCAN_ENABLED` | `true` shows the camera/scan entry points (Dashboard + Dining header). |
-| `VISION_PROVIDER` | Optional server fallback: `groq` (recommended), `gemini`, `claude`, or `none`. |
-| `GROQ_API_KEY` | Optional server fallback key from [console.groq.com](https://console.groq.com/keys). |
-| `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` | Only if you pick that fallback provider instead. |
-| `FDC_API_KEY` | Free [USDA FoodData Central](https://fdc.nal.usda.gov/api-key-signup) key — grounds generic-food numbers and powers manual search. |
+| `NEXT_PUBLIC_DINING_*` | Connects to the shared Firebase project |
+| `CONFIG_ENCRYPTION_KEY` | Encrypts saved keys. Users can't save a key without it |
+| `NEXT_PUBLIC_SCAN_ENABLED` | Set to `true` to show the meal scanner |
+| `FDC_API_KEY` | Free [USDA FoodData Central](https://fdc.nal.usda.gov/api-key-signup) key, used for food search and to check estimates |
+| `VISION_PROVIDER` | Backup AI for scans when a user has no Cohere key or Cohere fails: `gemini`, `claude`, or `none` |
+| `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` | Key for whichever backup you chose |
 
-**Getting a free Groq key (recommended for users):** sign in at
-[console.groq.com/keys](https://console.groq.com/keys), create a key (starts with `gsk_`), and paste
-it into Profile → Meal scanner key → Add. It's validated, stored on your account, and used for
-scanning whenever Cohere isn't set or is busy.
+The camera needs HTTPS or `localhost`. Attaching photos works without it.
 
-Barcodes use [Open Food Facts](https://world.openfoodfacts.org/) (no key) with the native
-`BarcodeDetector` where available and a lazily-loaded [ZXing](https://github.com/zxing-js/library)
-fallback on desktop browsers. **No server key or third-party call ships to the browser.** The camera
-requires HTTPS (Vercel) or `localhost`. There is no FatSecret dependency.
+## How the planner stays on budget
 
-### Online ordering (Dub Grub)
+1. It loads today's menu with prices, calories, estimated macros, and open hours.
+2. It sends Cohere your goal, diet, number of meals, budget cap, and that menu. The model may only pick listed items at their listed prices, and it should return fewer meals before it goes over the cap.
+3. The app adds up the plan again from the real prices and flags it if it is over.
 
-Menu items at orderable HFS venues show an **Order on Dub Grub** button that opens
-`order.hfs.uw.edu`. Exact item deep-links populate automatically once the dining scraper writes an
-`order_url` onto an item (see `src/lib/dining/ordering.ts`); until then it opens the storefront and
-copies the item name to search.
+Prices are never changed to make a plan fit. If your target can't be met, the app says so.
 
----
+## How the scanner checks its numbers
 
-## How the budget aware planner works
+The AI names each food and estimates its weight as a range, using a fork, plate, or hand in the photo for scale. The app then looks up each food in several places:
 
-The planner's core rule: **find meal items that fit the budget, never bend the budget to fit a plan.**
+- a built-in table of common foods
+- USDA lab data
+- USDA's food survey data
+- the Canadian Nutrient File
+- Open Food Facts, when the others have fewer than two exact matches
 
-1. Pull today's real menu (items, prices, calories, estimated macros, open status) from the shared database.
-2. Build a Cohere prompt that includes the user's goal, dietary preferences, meal count, hard budget cap, and the exact menu with exact prices.
-3. Instruct the model to choose only from the supplied items, reuse their exact prices, and return fewer meals rather than exceed the cap.
-4. Parse the response, then enforce the budget in code as a safety net: totals are recomputed from real prices, and the plan is flagged if it ever exceeds the cap.
+Calories come from the sources that agree with each other. One that is far off is marked and left out. The range you see combines the portion range with the spread between sources.
 
-Prices are never rescaled or fabricated to make a plan look like it fits. If a target cannot be met, the user sees an honest message instead of a misleading plan.
+Food databases can confirm calories per gram. They can't confirm how much is on your plate, so check the grams, or add a side view if the portion looks wrong.
 
----
+## How moving a training day works
+
+Say your split is push, pull, legs and today is push. Change today to pull and tomorrow becomes legs. The app shows the new week before you apply it, including any day you would miss.
+
+A change can cover this day only, the rest of the week, or every week from now on. Your saved plan stays as it was, so you can always go back to it. Sets you already logged are kept.
 
 ## Data sources
 
-- **Dining:** UW Housing and Food Services menus, hours, and pricing are scraped into the shared Firebase project. This is public information and contains no personal data.
-- **Exercises:** A library of 1,300+ exercises (names, target muscles, and animated demos) is scraped and stored in the shared project, powering both the AI trainer and the logger's exercise lookup.
+- Dining menus, hours, and prices are public information from UW Housing and Food Services, collected by a Python scraper.
+- The exercise library is collected by a second Python scraper.
+- Nutrition data comes from [USDA FoodData Central](https://fdc.nal.usda.gov/), the [Canadian Nutrient File](https://food-nutrition.canada.ca/cnf-fce/), and [Open Food Facts](https://world.openfoodfacts.org/). Only USDA needs a key.
+- Pantry recipes come from [TheMealDB](https://www.themealdb.com/).
 
-Both pipelines are Python services that write to the shared Realtime Database; the app only ever reads them.
+## Author
 
----
-
-## Engineering highlights
-
-A few pieces that went beyond wiring up a CRUD app:
-
-- **Reactive, typed data layer.** Every personal data path has a typed hook over Firebase `onValue`, with defensive normalization for Realtime Database quirks (dropped empty arrays, array versus object shapes, missing fields).
-- **Time correct availability.** Open and closed status is computed against Pacific time so a dining hall never shows as open at the wrong hour, regardless of the device's clock or timezone.
-- **Budget enforcement as an algorithm,** not a prompt hope: the model's output is re validated against real prices in code.
-- **Custom design system.** CSS variable tokens, a light and dark theme with a pre paint bootstrap script to avoid a flash of the wrong theme, and a restrained glassmorphism component set.
-- **PWA depth.** Installable, with a service worker that schedules meal reminder notifications and an install prompt banner.
-- **Scale.** The UI stays responsive against a 1,300+ item exercise library through careful filtering and lookup.
-- **Security first config.** Sensitive credentials live in the authenticated database subtree rather than browser storage.
-
----
-
-## Roadmap
-
-UW Fuel is actively developed. Current focus areas include richer progress analytics, smarter routing between classes and dining locations, and broader exercise demonstrations. The auth, onboarding, dining, planning, logging, and progress flows are complete and in use.
-
----
-
-## About the author
-
-Built and maintained by **Mrithunjay Tanish Shanmuganand**, a University of Washington student.
-
-UW Fuel is a solo project covering the full stack: product design, a custom design system, authentication, a reactive Firebase data layer, AI integration, two Python data pipelines, and a polished installable PWA. It is meant to be a genuinely useful tool for UW students while also demonstrating end to end product engineering.
-
-Find more at https://github.com/mrithunjay26
-
----
+I'm Mrithunjay Tanish Shanmuganand, a University of Washington student. I design, build, and maintain UW Fuel on my own. More at https://github.com/mrithunjay26.
 
 ## License and disclaimer
 
 Released under the MIT License.
 
-UW Fuel is an independent student project. It is **not affiliated with, endorsed by, or sponsored by** the University of Washington or UW Housing and Food Services. Dining data is public information and may be outdated or incorrect; always verify with the dining location. Calorie targets, macros, and AI suggestions are informational only and are not a substitute for professional medical, nutritional, or fitness advice.
-#
+UW Fuel is an independent student project. It is not affiliated with, endorsed by, or sponsored by the University of Washington or UW Housing and Food Services. Dining data may be out of date or wrong, so check with the dining location. Calorie targets, macros, scan results, and AI suggestions are for information only and do not replace medical, nutrition, or fitness advice from a professional.
