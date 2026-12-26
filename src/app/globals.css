@@ -246,9 +246,8 @@ h1, h2, h3, h4 {
   }
 }
 
-input, textarea, select, button {
+input, textarea, select {
   font: inherit;
-  color: inherit;
 }
 input::placeholder,
 textarea::placeholder {
