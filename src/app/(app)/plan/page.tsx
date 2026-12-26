@@ -42,7 +42,7 @@ import { useUserProfile }  from "@/lib/hooks/useUserProfile";
 import { useClassSchedule } from "@/lib/hooks/useClassSchedule";
 import { useOnboardingProfile } from "@/lib/hooks/useOnboardingProfile";
 import { useFoodExpenses } from "@/lib/hooks/useFoodExpenses";
-import { filterSafeCandidates } from "@/lib/dietary/safety";
+import { filterSafeMenuItems } from "@/lib/dietary/choices";
 import { computeBudgetSnapshot } from "@/lib/budget/compute";
 import { useActivePlan }   from "@/lib/hooks/useActivePlan";
 import { useMealPrefs }    from "@/lib/hooks/useMealPrefs";
@@ -88,13 +88,24 @@ import {
   filterMenuItems,
   type FlatMenuItem,
   type MenuFilter,
+  isMainDish,
 } from "@/lib/menu/flattenMenu";
+import {
+  EMPTY_SELECTION,
+  buildLogEntry,
+  caloriesLabel,
+  describeSelections,
+  needsChoices,
+  priceLabel,
+  startingPrice,
+  type MealSelection,
+} from "@/lib/menu/customize";
+import { uniqueDishes } from "@/lib/menu/sections";
 import { resolveCampusPlace } from "@/lib/campus/buildings";
-import { DINING_HOURS_OVERRIDE, locationHoursText } from "@/lib/dining/hours";
+import { locationHoursText } from "@/lib/dining/hours";
 import {
   dailyTargetCalories,
   formatMoney,
-  estimateProteinGrams,
   estimateMacros,
 } from "@/lib/utils/nutrition";
 import {
@@ -104,8 +115,9 @@ import {
   notificationsGranted,
 } from "@/lib/utils/notifications";
 import { AuroraHeader } from "@/components/app/AuroraHeader";
+import { MealDetailSheet } from "@/components/app/MealDetailSheet";
 import { MealRouteMap, type RoutePoint } from "@/components/app/MealRouteMap";
-import type { ClassStop, MealPlan, PlanMeal, MealType, MealRatingValue, Weekday } from "@/lib/db/types";
+import type { ClassStop, FoodLogSelection, MealPlan, PlanMeal, MealType, MealRatingValue, Weekday } from "@/lib/db/types";
 import type { PlanLibraryItem } from "@/lib/hooks/usePlanLibrary";
 
 type PlanTab = "ai" | "manual";
@@ -193,8 +205,38 @@ function toPlannerItem(item: FlatMenuItem): PlannerItem {
     location_name: item.location_name,
     calories: item.calories,
     protein: item.protein_grams,
-    price: item.price,
+    price: startingPrice(item),
   };
+}
+
+function presetSidesFor(meal: PlanMeal, menu: FlatMenuItem[]): FlatMenuItem[] {
+  return (meal.add_ons ?? []).map((add, index) =>
+    menu.find((item) => !needsChoices(item) && item.location_id === add.location_id && normItem(item.name) === normItem(add.item_name))
+    ?? {
+      item_id: `add-on-${index}`,
+      unique_key: `add-on::${index}::${add.item_name}`,
+      location_id: add.location_id,
+      location_name: add.location_name,
+      category_key: "add-ons",
+      category_name: "From your plan",
+      schedule_text: "",
+      available_now: true,
+      is_beverage: false,
+      name: add.item_name,
+      description: "",
+      calories: add.estimated_calories,
+      protein_grams: add.estimated_protein,
+      price: add.estimated_cost,
+      allergens: [],
+      ingredients: [],
+    });
+}
+
+interface ChoiceRequest {
+  item: FlatMenuItem;
+  presetSides: FlatMenuItem[];
+  actionLabel: string;
+  resolve: (selection: MealSelection | null) => void;
 }
 
 interface ManualEntry {
@@ -206,6 +248,9 @@ interface ManualEntry {
   estimated_protein:    number;
   estimated_cost:       number;
   suggested_time:       string;
+  location_id?:         string;
+  selections?:          FoodLogSelection[];
+  calories_incomplete?: boolean;
 }
 
 interface NearbyPick {
@@ -301,7 +346,7 @@ const MIN_PICK_CALORIES = 150;
 const CONDIMENT_WORDS = ["dip", "sauce", "dressing", "syrup", "spread", "condiment", "topping", "jam", "jelly", "butter", "mayo", "ketchup", "mustard", "side of", "packet", "creamer", "garnish"];
 
 function isSubstantialFood(item: FlatMenuItem): boolean {
-  if (item.is_beverage) return false;
+  if (item.is_beverage || !isMainDish(item)) return false;
   if (item.calories < MIN_PICK_CALORIES) return false;
   const name = item.name.toLowerCase();
   if (item.calories < 250 && CONDIMENT_WORDS.some((w) => name.includes(w))) return false;
@@ -413,7 +458,18 @@ export default function PlanPage() {
 
   const [locations,  setLocations]  = useState<DiningLocationsSnapshot | null>(null);
   const [menuItems,  setMenuItems]  = useState<FlatMenuItem[]>([]);
-  const eligibleMenuItems = useMemo(() => filterSafeCandidates(menuItems, setupProfile?.dietary ?? null), [menuItems, setupProfile]);
+  const eligibleMenuItems = useMemo(() => filterSafeMenuItems(menuItems, setupProfile?.dietary ?? null), [menuItems, setupProfile]);
+
+  const [choiceRequest, setChoiceRequest] = useState<ChoiceRequest | null>(null);
+  const askForChoices = useCallback(
+    (item: FlatMenuItem, actionLabel: string, presetSides: FlatMenuItem[] = []) =>
+      new Promise<MealSelection | null>((resolve) => setChoiceRequest({ item, actionLabel, presetSides, resolve })),
+    [],
+  );
+  function answerChoices(selection: MealSelection | null) {
+    choiceRequest?.resolve(selection);
+    setChoiceRequest(null);
+  }
 
   useEffect(() => {
     let gone = false;
@@ -538,18 +594,20 @@ export default function PlanPage() {
   }, [mealCount, classBlocks, timing, requestPlace, userGeo]);
 
   const plannerPool = useMemo<PlannerItem[]>(
-    () => eligibleMenuItems
-      .filter((i) => i.price > 0 && i.price <= budget && isSubstantialFood(i) && !prefs.blocked({ name: i.name }))
-      .sort((a, b) => scoreMenuItem(b, phase, budget) - scoreMenuItem(a, phase, budget))
+    () => uniqueDishes(eligibleMenuItems
+      .filter((i) => i.served_today !== false && i.price > 0 && startingPrice(i) <= budget && isSubstantialFood(i) && !prefs.blocked({ name: i.name }))
+      .sort((a, b) => scoreMenuItem(b, phase, budget) - scoreMenuItem(a, phase, budget)))
       .map(toPlannerItem),
     [eligibleMenuItems, budget, phase, prefs],
   );
 
   const plannerExtras = useMemo<PlannerItem[]>(() => {
     const sides = eligibleMenuItems
-      .filter((i) => i.price > 0 && i.price <= budget && i.calories >= 80 && !isSubstantialFood(i) && !prefs.blocked({ name: i.name }))
-      .sort((a, b) => b.calories - a.calories)
-      .map(toPlannerItem);
+      .filter((i) =>
+        i.served_today !== false && i.price > 0 && startingPrice(i) <= budget && i.calories >= 80 &&
+        (i.role ? i.role === "side" : !isSubstantialFood(i)) && !prefs.blocked({ name: i.name }))
+      .sort((a, b) => b.calories - a.calories);
+    const planned = uniqueDishes(sides).map(toPlannerItem);
     const owned = savedFoods
       .filter((f) => f.calories > 0 && !prefs.blocked({ name: f.name }))
       .map((f) => ({
@@ -561,7 +619,7 @@ export default function PlanPage() {
         protein: f.protein_grams,
         price: f.price ?? 0,
       }));
-    return [...owned, ...sides];
+    return [...owned, ...planned];
   }, [eligibleMenuItems, budget, savedFoods, prefs]);
 
   const nearbySpotsFor = useCallback(
@@ -573,9 +631,11 @@ export default function PlanPage() {
         .flatMap((g) => {
           const coord = groupCoords[g.name];
           if (!coord) return [];
-          const repLoc = locations[g.stations[0]?.id];
-          const hoursText = repLoc ? locationHoursText(repLoc, planWeekday) : DINING_HOURS_OVERRIDE[g.name]?.[planWeekday];
-          if (isOpenAt(hoursText, slotMin) === false) return [];
+          const closed = g.stations.length > 0 && g.stations.every((station) => {
+            const loc = locations[station.id];
+            return loc ? isOpenAt(locationHoursText(loc, planWeekday), slotMin) === false : false;
+          });
+          if (closed) return [];
           return [{ name: g.name, walkMin: walkingMinutes(haversineMetres(near.lat, near.lng, coord.lat, coord.lng)) }];
         })
         .sort((a, b) => a.walkMin - b.walkMin)
@@ -605,7 +665,7 @@ export default function PlanPage() {
           cand.stationIds.has(i.location_id) &&
           i.available_now &&
           i.price > 0 &&
-          i.price <= budget &&
+          startingPrice(i) <= budget &&
           isSubstantialFood(i),
       );
       const dietPool = nearbyDiet === "all" ? pool : filterMenuItems(pool, nearbyDiet, "", false);
@@ -630,34 +690,33 @@ export default function PlanPage() {
   async function logNearbyPick() {
     if (!handle || !nearbyPick) return;
     const item = nearbyPick.item;
-    const protein = item.protein_grams > 0
-      ? item.protein_grams
-      : estimateProteinGrams(item.name, item.description, item.calories);
-    const macros = estimateMacros(item.calories, protein);
-    await logFoodItem(handle.db, handle.uid, today, {
-      name:          item.name,
-      description:   item.description,
-      calories:      item.calories,
-      protein_grams: protein,
-      carbs_grams:   (item.carbs_grams ?? 0) > 0 ? (item.carbs_grams as number) : macros.carbs,
-      fat_grams:     (item.fat_grams ?? 0) > 0 ? (item.fat_grams as number) : macros.fat,
-      price:         item.price,
-      location_id:   item.location_id,
-      location_name: item.location_name,
-      is_custom:     false,
-      funding_source: "dining_plan",
-    });
+    const selection = needsChoices(item) ? await askForChoices(item, "Log this meal") : EMPTY_SELECTION;
+    if (!selection) return;
+    await logFoodItem(handle.db, handle.uid, today, buildLogEntry(item, selection));
     setLoggedPick(true);
   }
 
   const logMeal = useCallback(
-    async (meal: PlanMeal) => {
-      if (!handle) return;
+    async (meal: PlanMeal): Promise<boolean> => {
+      if (!handle) return false;
+      const wanted = normItem(meal.item_name);
+      const sameSpot = menuItems.filter((item) =>
+        normItem(item.name) === wanted &&
+        (meal.location_id ? item.location_id === meal.location_id : normItem(item.location_name) === normItem(meal.location_name)));
+      const menuItem = sameSpot.find((item) => item.available_now) ?? sameSpot[0];
+      if (menuItem && needsChoices(menuItem) && !meal.selections?.length) {
+        const selection = await askForChoices(menuItem, "Log this meal", presetSidesFor(meal, menuItems));
+        if (!selection) return false;
+        await logFoodItem(handle.db, handle.uid, today, buildLogEntry(menuItem, selection));
+        return true;
+      }
       const protein = meal.estimated_protein || 0;
       const macros = estimateMacros(meal.estimated_calories, protein);
       await logFoodItem(handle.db, handle.uid, today, {
         name:          meal.add_ons?.length ? `${meal.item_name} + ${meal.add_ons.map((a) => a.item_name).join(" + ")}` : meal.item_name,
-        description:   meal.location_name ? `From your ${meal.meal_type.toLowerCase()} plan` : "",
+        description:   meal.selections?.length
+          ? describeSelections(meal.selections)
+          : meal.location_name ? `From your ${meal.meal_type.toLowerCase()} plan` : "",
         calories:      meal.estimated_calories,
         protein_grams: protein,
         carbs_grams:   macros.carbs,
@@ -667,9 +726,12 @@ export default function PlanPage() {
         location_name: meal.location_name,
         is_custom:     false,
         funding_source: "dining_plan",
+        ...(meal.selections?.length ? { selections: meal.selections } : {}),
+        ...(meal.calories_incomplete ? { calories_incomplete: true } : {}),
       });
+      return true;
     },
-    [handle, today],
+    [handle, today, menuItems, askForChoices],
   );
 
   const rateMeal = useCallback(async (meal: PlanMeal, rating: MealRatingValue) => {
@@ -682,8 +744,11 @@ export default function PlanPage() {
     if (!handle || !activePlan) return;
     const old = activePlan.meals[index];
     if (!old) return;
+    const kept = { ...old };
+    delete kept.selections;
+    delete kept.calories_incomplete;
     const newMeal: PlanMeal = {
-      ...old,
+      ...kept,
       item_name: item.name,
       location_id: item.location_id,
       location_name: item.location_name,
@@ -859,28 +924,31 @@ export default function PlanPage() {
     else if (manualFilter === "hi-protein") list = list.filter((i) => i.protein_grams >= 20);
     else if (manualFilter === "low-cal") list = list.filter((i) => i.calories > 0 && i.calories < 450);
     list = [...list].sort((a, b) => {
-      if (manualSort === "price") return (a.price || 999) - (b.price || 999);
+      if (manualSort === "price") return (startingPrice(a) || 999) - (startingPrice(b) || 999);
       if (manualSort === "protein") return b.protein_grams - a.protein_grams;
       return b.calories - a.calories;
     });
-    return list.slice(0, 60);
+    return uniqueDishes(list).slice(0, 60);
   }, [eligibleMenuItems, searchQ, manualFilter, manualSort]);
 
-  function addFromMenu(item: FlatMenuItem) {
-    const protein = item.protein_grams > 0
-      ? Math.round(item.protein_grams)
-      : Math.round(estimateProteinGrams(item.name, item.description, item.calories));
+  async function addFromMenu(item: FlatMenuItem) {
+    const selection = needsChoices(item) ? await askForChoices(item, "Add to plan") : EMPTY_SELECTION;
+    if (!selection) return;
+    const entry = buildLogEntry(item, selection);
     setManualMeals((prev) => [
       ...prev,
       {
         id: `m_${Date.now()}_${Math.random().toString(36).slice(2)}`,
         meal_type: manualMealType,
         item_name: item.name,
+        location_id: item.location_id,
         location_name: item.location_name,
-        estimated_calories: Math.round(item.calories),
-        estimated_protein: protein,
-        estimated_cost: item.price,
+        estimated_calories: Math.round(entry.calories),
+        estimated_protein: Math.round(entry.protein_grams),
+        estimated_cost: entry.price,
         suggested_time: defaultTimeFor(manualMealType),
+        selections: entry.selections,
+        calories_incomplete: entry.calories_incomplete,
       },
     ]);
   }
@@ -925,13 +993,15 @@ export default function PlanPage() {
       meals:        manualMeals.map((m): PlanMeal => ({
         meal_type:          m.meal_type,
         item_name:          m.item_name,
-        location_id:        "",
+        location_id:        m.location_id ?? "",
         location_name:      m.location_name || "UW Dining",
         estimated_calories: m.estimated_calories,
         estimated_protein:  m.estimated_protein,
         estimated_cost:     m.estimated_cost,
         suggested_time:     m.suggested_time,
         reasoning:          "Manually added",
+        ...(m.selections?.length ? { selections: m.selections } : {}),
+        ...(m.calories_incomplete ? { calories_incomplete: true } : {}),
       })),
       daily_totals: totals,
       created_at:   new Date().toISOString(),
@@ -1088,12 +1158,19 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
     }
   }
 
+  function nothingFits(): string {
+    if (menuItems.length > 0 && menuItems.every((item) => item.served_today === false)) {
+      return "UW Dining is closed today, so there's nothing to plan from.";
+    }
+    return `Nothing on today's menu fits a ${formatMoney(budget)} day. Raise the cap and try again.`;
+  }
+
   function handleSmartPlan(reason?: string) {
     if (!handle) return;
     setGenError(null);
     const { meals, notes } = buildPlan([]);
     if (!meals.length) {
-      setGenError(`Nothing on today's menu fits a ${formatMoney(budget)} day. Raise the cap and try again.`);
+      setGenError(nothingFits());
       return;
     }
     commitPlan(meals, {
@@ -1118,7 +1195,7 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
       return;
     }
     if (plannerPool.length === 0) {
-      setGenError(`Nothing on today's menu fits a ${formatMoney(budget)} day. Raise the cap and try again.`);
+      setGenError(nothingFits());
       return;
     }
     if (!cohereKey) { handleSmartPlan(); return; }
@@ -1161,13 +1238,15 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
         return;
       }
 
+      const poolKeys = new Set(plannerPool.map((i) => i.key));
       const byName = new Map<string, FlatMenuItem>();
-      eligibleMenuItems.forEach((i) => { const k = normItem(i.name); if (k && !byName.has(k)) byName.set(k, i); });
+      const mains = eligibleMenuItems.filter((i) => poolKeys.has(i.unique_key));
+      mains.forEach((i) => { const k = normItem(i.name); if (k && !byName.has(k)) byName.set(k, i); });
       const matchItem = (name: string): FlatMenuItem | null => {
         const k = normItem((name || "").split(/\s+[@â€”â€“]\s+/)[0]);
         if (!k) return null;
         return byName.get(k)
-          ?? eligibleMenuItems.find((i) => { const n = normItem(i.name); return Boolean(n) && (n.includes(k) || k.includes(n)); })
+          ?? mains.find((i) => { const n = normItem(i.name); return Boolean(n) && (n.includes(k) || k.includes(n)); })
           ?? null;
       };
 
@@ -1182,7 +1261,7 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
 
       const { meals, notes } = buildPlan(picks);
       if (!meals.length) {
-        setGenError(`Nothing on today's menu fits a ${formatMoney(budget)} day. Raise the cap and try again.`);
+        setGenError(nothingFits());
         return;
       }
       commitPlan(meals, {
@@ -1257,11 +1336,14 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
         id:                 `m_${Date.now()}_${Math.random().toString(36).slice(2)}`,
         meal_type:          m.meal_type,
         item_name:          m.item_name,
+        location_id:        m.location_id,
         location_name:      m.location_name,
         estimated_calories: m.estimated_calories,
         estimated_protein:  m.estimated_protein,
         estimated_cost:     m.estimated_cost,
         suggested_time:     m.suggested_time,
+        selections:         m.selections,
+        calories_incomplete: m.calories_incomplete,
       })),
     );
     setPlanTab("manual");
@@ -1307,6 +1389,15 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
 
   return (
     <div className="flex min-h-screen flex-col">
+
+      <MealDetailSheet
+        item={choiceRequest?.item ?? null}
+        onClose={() => answerChoices(null)}
+        onLog={(_, selection) => answerChoices(selection)}
+        allItems={menuItems}
+        presetSides={choiceRequest?.presetSides}
+        actionLabel={choiceRequest?.actionLabel}
+      />
 
       <AuroraHeader
         title="Plan"
@@ -1376,7 +1467,7 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
             <div className="mt-3 flex flex-col gap-1.5">
               {activePlan.meals.map((meal, i) => (
                 <MealRow
-                  key={i}
+                  key={`${activePlan.plan_id}-${i}-${meal.item_name}`}
                   meal={meal}
                   index={i}
                   route={buildMealRoute(meal)}
@@ -1590,7 +1681,7 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
                           <p className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-semibold text-ink-soft">
                             <span className="flex items-center gap-0.5"><Flame className="size-3 text-flame" />{Math.round(nearbyPick.item.calories)}</span>
                             {nearbyPick.item.protein_grams > 0 && <span>{Math.round(nearbyPick.item.protein_grams)}g protein</span>}
-                            <span>{formatMoney(nearbyPick.item.price)}</span>
+                            <span>{priceLabel(nearbyPick.item)}</span>
                             <span className="flex items-center gap-0.5 text-accent-ink"><MapPin className="size-3" />{nearbyPick.walkMin} min walk</span>
                           </p>
                         </div>
@@ -1849,9 +1940,12 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
                         </div>
                         <p className="mt-0.5 truncate text-[13px] font-semibold text-ink">{m.item_name}</p>
                         <p className="text-[11px] text-ink-soft">{m.location_name || "N/A"}</p>
+                        {m.selections && m.selections.length > 0 && (
+                          <p className="text-[11px] text-ink-soft">{describeSelections(m.selections)}</p>
+                        )}
                       </div>
                       <div className="shrink-0 text-right">
-                        <p className="text-[12px] font-bold text-ink">{m.estimated_calories} cal</p>
+                        <p className="text-[12px] font-bold text-ink">{caloriesLabel(m.estimated_calories, m.calories_incomplete)}</p>
                         <p className="text-[11px] text-ink-soft">{formatMoney(m.estimated_cost)}</p>
                       </div>
                       <button
@@ -1955,8 +2049,8 @@ Return exactly ${mealCount} meal(s) whose prices add up to under $${budgetStr} â
                         </p>
                       </div>
                       <div className="shrink-0 text-right text-[11px] text-ink-soft">
-                        <p className="font-bold text-ink">{it.price > 0 ? `$${it.price.toFixed(2)}` : "N/A"}</p>
-                        <p>{Math.round(it.calories)} cal Â· {Math.round(it.protein_grams)}g</p>
+                        <p className="font-bold text-ink">{startingPrice(it) > 0 ? priceLabel(it) : "N/A"}</p>
+                        <p>{it.calories_known === false ? "cal n/a" : `${Math.round(it.calories)} cal`} Â· {Math.round(it.protein_grams)}g</p>
                       </div>
                       <button
                         onClick={() => addFromMenu(it)}
@@ -2170,7 +2264,7 @@ function MealRow({
   meal: PlanMeal;
   index?: number;
   route?: MealRoute | null;
-  onLog?: (meal: PlanMeal) => Promise<void>;
+  onLog?: (meal: PlanMeal) => Promise<boolean>;
   rating?: MealRatingValue;
   options?: PlannerItem[];
   onRate?: (meal: PlanMeal, rating: MealRatingValue) => void;
@@ -2185,8 +2279,7 @@ function MealRow({
     if (!onLog || logState !== "idle") return;
     setLogState("logging");
     try {
-      await onLog(meal);
-      setLogState("logged");
+      setLogState((await onLog(meal)) ? "logged" : "idle");
     } catch {
       setLogState("idle");
     }
@@ -2206,6 +2299,9 @@ function MealRow({
           </div>
           <p className="mt-0.5 text-[13px] font-bold text-ink">{meal.item_name}</p>
           <p className="text-[11px] text-ink-soft">{meal.location_name}</p>
+          {meal.selections && meal.selections.length > 0 && (
+            <p className="text-[11px] text-ink-soft">{describeSelections(meal.selections)}</p>
+          )}
           {meal.add_ons?.map((add) => (
             <p key={add.item_name} className="text-[11px] text-ink-soft">
               + {add.item_name}
@@ -2217,7 +2313,7 @@ function MealRow({
           )}
         </div>
         <div className="shrink-0 text-right">
-          <p className="text-[12px] font-bold text-ink">{meal.estimated_calories} cal</p>
+          <p className="text-[12px] font-bold text-ink">{caloriesLabel(meal.estimated_calories, meal.calories_incomplete)}</p>
           <p className="text-[11px] text-ink-soft">{formatMoney(meal.estimated_cost)}</p>
         </div>
       </div>

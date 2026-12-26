@@ -13,13 +13,14 @@ import { useOnboardingProfile } from "@/lib/hooks/useOnboardingProfile";
 import { logFoodItem, saveInventoryFood, savePantryItem } from "@/lib/db/userDb";
 import { todayPacificKey } from "@/lib/firebase/dining";
 import { matchCampusItem } from "@/lib/nutrition/campusMatch";
-import { estimateMacros, estimateProteinGrams } from "@/lib/utils/nutrition";
 import { MAX_PHOTOS, lookupFoodData, scanImages, scanText, scanBarcode, searchFoods, type ScannedFood } from "@/lib/nutrition/scan";
 import { assessEstimate, overallVerdict, type Assessment, type EstimateEvidence, type Verdict } from "@/lib/nutrition/evidence";
 import { EstimateCheck, VerdictChip } from "@/components/app/EstimateCheck";
 import { photoToJpeg } from "@/lib/utils/photos";
 import type { FlatMenuItem } from "@/lib/menu/flattenMenu";
-import type { FoodFundingSource } from "@/lib/db/types";
+import { EMPTY_SELECTION, buildLogEntry, needsChoices, priceLabel, startingPrice, type MealSelection } from "@/lib/menu/customize";
+import { MealDetailSheet } from "@/components/app/MealDetailSheet";
+import type { FoodFundingSource, FoodLogSelection } from "@/lib/db/types";
 import { Portal } from "@/components/ui/Portal";
 import { assessDietarySafety } from "@/lib/dietary/safety";
 import { haptic } from "@/lib/utils/haptics";
@@ -49,6 +50,8 @@ interface EditableFood {
   portionSet?: boolean;
   edited?: boolean;
   range?: { low: number; high: number; verdict: Verdict };
+  choices?: { text: string; selections: FoodLogSelection[] };
+  caloriesIncomplete?: boolean;
 }
 
 interface BarcodeDetectorLike {
@@ -102,7 +105,7 @@ function toEditable(food: ScannedFood, menu: FlatMenuItem[]): EditableFood {
             fat: (food.fat / food.grams) * 100,
           }
         : null,
-    match: matchCampusItem(food.name, menu),
+    match: matchCampusItem(food.name, menu.filter((item) => item.calories_known !== false)),
     locationName: food.brand || "Scan",
     locationId: "scan",
     price: 0,
@@ -159,6 +162,7 @@ export function MealScannerSheet({
   const [photos, setPhotos] = useState<string[]>([]);
   const [importing, setImporting] = useState(false);
   const [lookingUp, setLookingUp] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState<{ foodId: string; item: FlatMenuItem } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [logging, setLogging] = useState(false);
   const [searchQ, setSearchQ] = useState("");
@@ -193,6 +197,7 @@ export function MealScannerSheet({
       setPhotos([]);
       setImporting(false);
       setLookingUp(null);
+      setChoosing(null);
       setSearchQ("");
       setSearchResults([]);
       setSavedIds({});
@@ -401,7 +406,7 @@ export function MealScannerSheet({
     );
 
   const editMacro = (id: string, key: "calories" | "protein" | "carbs" | "fat", val: number) =>
-    setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, [key]: Math.max(0, val), ...(key === "calories" ? { edited: true } : {}) } : f)));
+    setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, [key]: Math.max(0, val), ...(key === "calories" ? { edited: true, caloriesIncomplete: false } : {}) } : f)));
   const setName = (id: string, name: string) =>
     setFoods((prev) => prev.map((f) => (f.id === id ? { ...f, name } : f)));
   const lookUpAgain = async (f: EditableFood) => {
@@ -492,6 +497,7 @@ export function MealScannerSheet({
         funding: prev.find((f) => f.funding !== "unknown")?.funding ?? "unknown",
         isCustom: true,
         ...(range ? { range } : {}),
+        ...(prev.some((f) => f.caloriesIncomplete) ? { caloriesIncomplete: true } : {}),
       }];
     });
 
@@ -515,30 +521,40 @@ export function MealScannerSheet({
     verdict: overallVerdict(rated),
   } : null;
 
-  const applyCampus = (id: string) =>
+  const setCampusItem = (id: string, item: FlatMenuItem, selection: MealSelection) => {
+    const entry = buildLogEntry(item, selection);
     setFoods((prev) =>
       prev.map((f) => {
-        if (f.id !== id || !f.match) return f;
-        const m = f.match;
-        const protein = m.protein_grams > 0 ? m.protein_grams : estimateProteinGrams(m.name, m.description, m.calories);
-        const macros = estimateMacros(m.calories, protein);
+        if (f.id !== id) return f;
         return {
           ...f,
-          name: m.name,
-          calories: Math.round(m.calories),
-          protein: Math.round(protein),
-          carbs: Math.round((m.carbs_grams ?? 0) > 0 ? (m.carbs_grams as number) : macros.carbs),
-          fat: Math.round((m.fat_grams ?? 0) > 0 ? (m.fat_grams as number) : macros.fat),
-          locationName: m.location_name,
-          locationId: m.location_id,
-          price: m.price,
+          name: entry.name,
+          calories: Math.round(entry.calories),
+          protein: Math.round(entry.protein_grams),
+          carbs: Math.round(entry.carbs_grams ?? 0),
+          fat: Math.round(entry.fat_grams ?? 0),
+          locationName: entry.location_name,
+          locationId: entry.location_id,
+          price: entry.price,
           isCustom: false,
+          servings: 1,
+          grams: 0,
+          per100: null,
+          choices: entry.selections ? { text: entry.description, selections: entry.selections } : undefined,
+          caloriesIncomplete: entry.calories_incomplete,
           match: null,
           evidence: undefined,
           range: undefined,
         };
       }),
     );
+  };
+
+  const applyCampus = (f: EditableFood) => {
+    if (!f.match) return;
+    if (needsChoices(f.match)) setChoosing({ foodId: f.id, item: f.match });
+    else setCampusItem(f.id, f.match, EMPTY_SELECTION);
+  };
 
   const logAll = useCallback(async () => {
     if (!handle) { onLogged?.("Sign in to log meals."); return; }
@@ -550,7 +566,7 @@ export function MealScannerSheet({
         const range = rangeOf(f);
         await logFoodItem(handle.db, handle.uid, day, {
           name: f.name,
-          description: [f.servingDescription, "scanned", range ? `likely ${Math.round(range.low * m)} to ${Math.round(range.high * m)} kcal` : ""].filter(Boolean).join(" · "),
+          description: f.choices ? f.choices.text : [f.servingDescription, "scanned", range ? `likely ${Math.round(range.low * m)} to ${Math.round(range.high * m)} kcal` : ""].filter(Boolean).join(" · "),
           calories: Math.round(f.calories * m),
           protein_grams: Math.round(f.protein * m),
           carbs_grams: Math.round(f.carbs * m),
@@ -560,6 +576,8 @@ export function MealScannerSheet({
           location_name: f.locationName,
           is_custom: f.isCustom,
           funding_source: f.funding,
+          ...(f.choices ? { selections: f.choices.selections.map((choice) => ({ ...choice, quantity: choice.quantity * m })) } : {}),
+          ...(f.caloriesIncomplete ? { calories_incomplete: true } : {}),
         });
       }
       haptic("medium");
@@ -919,14 +937,21 @@ export function MealScannerSheet({
                       </button>
                     )}
 
+                    {f.choices && <p className="mt-1.5 text-[12px] text-ink-soft">{f.choices.text}</p>}
+                    {f.caloriesIncomplete && (
+                      <p className="mt-1 text-[11px] font-semibold text-ink-soft">
+                        ≥ {Math.round(f.calories)} kcal. UW doesn&apos;t publish calories for part of this meal.
+                      </p>
+                    )}
+
                     {f.match && (
                       <button
-                        onClick={() => applyCampus(f.id)}
+                        onClick={() => applyCampus(f)}
                         className="press mt-2 flex w-full items-center gap-1.5 rounded-[10px] bg-accent-soft px-2.5 py-1.5 text-left text-[11px] font-semibold text-accent-ink"
                       >
                         <MapPin className="size-3 shrink-0" />
                         <span className="flex-1 truncate">
-                          Also at {f.match.location_name}{f.match.price > 0 ? ` · $${f.match.price.toFixed(2)}` : ""}. Use the menu&apos;s nutrition
+                          Also at {f.match.location_name}{startingPrice(f.match) > 0 ? ` · ${priceLabel(f.match)}` : ""}. {needsChoices(f.match) ? "Pick your options" : <>Use the menu&apos;s nutrition</>}
                         </span>
                       </button>
                     )}
@@ -1138,6 +1163,16 @@ export function MealScannerSheet({
         </div>
       )}
     </div>
+    <MealDetailSheet
+      item={choosing?.item ?? null}
+      onClose={() => setChoosing(null)}
+      onLog={(item, selection) => {
+        if (choosing) setCampusItem(choosing.foodId, item, selection);
+        setChoosing(null);
+      }}
+      allItems={menu}
+      actionLabel="Use these choices"
+    />
     </Portal>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Portal } from "@/components/ui/Portal";
 
 interface BottomSheetProps {
@@ -16,9 +16,11 @@ interface BottomSheetProps {
 const CLOSE_THRESHOLD = 80;
 
 export function BottomSheet({ open, onClose, children, label, snapPoints, className, footer }: BottomSheetProps) {
-  const snaps = (snapPoints && snapPoints.length ? snapPoints : [0.62, 0.94])
-    .map((n) => Math.max(0.2, Math.min(0.96, n)))
-    .sort((a, b) => a - b);
+  const snapKey = (snapPoints && snapPoints.length ? snapPoints : [0.62, 0.94]).join(",");
+  const snaps = useMemo(
+    () => snapKey.split(",").map((n) => Math.max(0.2, Math.min(0.96, Number(n)))).sort((a, b) => a - b),
+    [snapKey],
+  );
 
   const [vh, setVh] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [translateY, setTranslateY] = useState<number | null>(null);
@@ -88,6 +90,7 @@ export function BottomSheet({ open, onClose, children, label, snapPoints, classN
           className={`glass-strong absolute inset-x-0 bottom-0 mx-auto flex max-w-[480px] flex-col rounded-t-[26px] shadow-[var(--shadow-lg)] ${className ?? ""}`}
           style={{
             height: maxH,
+            paddingBottom: Math.min(translateY, offsetFor(snaps[0])),
             transform: `translateY(${translateY}px)`,
             transition: dragging ? "none" : "transform 0.26s cubic-bezier(0.2,0.7,0.3,1)",
           }}

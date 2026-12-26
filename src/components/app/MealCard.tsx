@@ -1,8 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { Plus, Flame, Leaf, Check } from "lucide-react";
+import { Plus, Flame, Check } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { needsChoices, priceLabel, startingPrice } from "@/lib/menu/customize";
 import type { FlatMenuItem } from "@/lib/menu/flattenMenu";
 import type { DietaryAssessment } from "@/lib/dietary/safety";
 
@@ -18,7 +19,9 @@ interface MealCardProps {
 
 export function MealCard({ item, index = 0, onLog, onOpen, isLogging, className, safety }: MealCardProps) {
   void index;
-  const hasNutrition = item.calories > 0 || item.protein_grams > 0;
+  const caloriesUnknown = item.calories_known === false;
+  const showPrice = startingPrice(item) > 0;
+  const hasFacts = item.calories > 0 || item.protein_grams > 0 || caloriesUnknown || showPrice;
 
   return (
     <div
@@ -69,12 +72,12 @@ export function MealCard({ item, index = 0, onLog, onOpen, isLogging, className,
         </p>
       )}
 
-      {hasNutrition && (
+      {hasFacts && (
         <div className="relative mt-2 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-ink-soft">
-          {item.calories > 0 && (
+          {(item.calories > 0 || caloriesUnknown) && (
             <span className="flex items-center gap-0.5">
               <Flame className="size-3 text-flame" />
-              {Math.round(item.calories)}
+              {caloriesUnknown ? "cal n/a" : Math.round(item.calories)}
             </span>
           )}
           {item.protein_grams > 0 && (
@@ -83,8 +86,8 @@ export function MealCard({ item, index = 0, onLog, onOpen, isLogging, className,
               {Math.round(item.protein_grams)}g
             </span>
           )}
-          {item.price > 0 && (
-            <span className="ml-auto text-ink">${item.price.toFixed(2)}</span>
+          {showPrice && (
+            <span className="ml-auto whitespace-nowrap text-ink">{priceLabel(item)}</span>
           )}
         </div>
       )}
@@ -93,7 +96,7 @@ export function MealCard({ item, index = 0, onLog, onOpen, isLogging, className,
         <button
           onClick={(e) => { e.stopPropagation(); onLog(item); }}
           disabled={isLogging}
-          aria-label={`Log ${item.name}`}
+          aria-label={needsChoices(item) ? `Choose options for ${item.name}` : `Log ${item.name}`}
           className={cn(
             "press relative mt-3 flex w-full items-center justify-center gap-1.5 rounded-[12px] py-2 text-[12px] font-bold transition",
             "bg-accent text-accent-contrast shadow-[var(--shadow-sm)] disabled:opacity-60",
@@ -105,10 +108,6 @@ export function MealCard({ item, index = 0, onLog, onOpen, isLogging, className,
             <><Plus className="size-3.5" strokeWidth={2.5} /> Log meal</>
           )}
         </button>
-      )}
-
-      {item.allergens.length === 0 && !item.is_beverage && (
-        <Leaf className="absolute bottom-3 right-3 size-3 text-carbs opacity-50" />
       )}
     </div>
   );

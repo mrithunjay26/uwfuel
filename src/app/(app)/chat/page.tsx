@@ -22,6 +22,8 @@ import {
   type DiningLocationsSnapshot,
   type DiningMenuSnapshot,
 } from "@/lib/firebase/dining";
+import { requiredPrompts, startingPrice } from "@/lib/menu/customize";
+import { uniqueDishes } from "@/lib/menu/sections";
 import { flattenFullMenu, buildLocationOpenMap, type FlatMenuItem } from "@/lib/menu/flattenMenu";
 import { dailyTargetCalories } from "@/lib/utils/nutrition";
 import type { ChatSession } from "@/lib/db/types";
@@ -75,7 +77,8 @@ export default function ChatPage() {
         const menu = await getDiningMenu(dateKey) as DiningMenuSnapshot | null;
         if (cancelled) return;
         const locNames = Object.fromEntries(Object.entries(locs).map(([id, l]) => [id, l.name]));
-        setMenuItems(flattenFullMenu(menu, locNames, buildLocationOpenMap(locs)).slice(0, 100));
+        const mains = flattenFullMenu(menu, locNames, buildLocationOpenMap(locs)).filter((i) => i.role !== "side");
+        setMenuItems(uniqueDishes(mains).slice(0, 100));
       } catch {  }
       finally { if (!cancelled) setContextLoaded(true); }
     }
@@ -102,9 +105,10 @@ export default function ChatPage() {
         location_name: i.location_name,
         category_name: i.category_name,
         available_now: i.available_now,
-        calories: i.calories,
+        calories: i.calories_known === false ? "not published" : i.calories,
         protein_grams: i.protein_grams,
-        price: i.price,
+        price: startingPrice(i),
+        ...(requiredPrompts(i).length > 0 ? { must_choose: requiredPrompts(i) } : {}),
       }));
 
       const pacificTime = new Intl.DateTimeFormat("en-US", {
@@ -131,7 +135,7 @@ Format: **Meal Type** (time): [Item] at [Location] — [cal]cal, [protein]g prot
 End with: **Daily Total**: [total]cal, [protein]g, $[cost]` : ""}
 
 Use **bold** for emphasis. Keep responses concise. When suggesting food always include cal, protein, and price.
-Mention whether dining locations are currently open. Use exact numbers from menu data.
+Mention whether dining locations are currently open. Use exact numbers from menu data. When an item has "must_choose", its price and calories are a starting point, so name the choice the student has to make.
 
 DINING LOCATIONS:
 ${locations ? Object.values(locations).slice(0, 20).map((l) => `${l.name}: ${l.current_status}`).join("\n") : "Loading…"}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { Boxes, Camera, MapPin, Maximize2, Minimize2, Search, SlidersHorizontal, UtensilsCrossed, X } from "lucide-react";
 import { Portal } from "@/components/ui/Portal";
@@ -31,13 +31,15 @@ import {
   type FlatMenuItem,
   type MenuFilter,
 } from "@/lib/menu/flattenMenu";
-import { estimateProteinGrams, estimateMacros } from "@/lib/utils/nutrition";
+import { EMPTY_SELECTION, buildLogEntry, needsChoices, type MealSelection } from "@/lib/menu/customize";
+import { buildStationSections, roleRank, type StationSection } from "@/lib/menu/sections";
 import { DiningMap } from "@/components/app/DiningMap";
 import { AuroraHeader } from "@/components/app/AuroraHeader";
 import { MealDetailSheet } from "@/components/app/MealDetailSheet";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { useOnboardingProfile } from "@/lib/hooks/useOnboardingProfile";
-import { assessDietarySafety, isDietaryConflict, type DietaryAssessment } from "@/lib/dietary/safety";
+import { assessDietarySafety, type DietaryAssessment } from "@/lib/dietary/safety";
+import { isMenuItemBlocked } from "@/lib/dietary/choices";
 
 type PageTab = "menu" | "pantry" | "map";
 
@@ -132,7 +134,7 @@ export default function MenuPage() {
     [menuSnapshot, locationNames, locationOpenById],
   );
   const safetyByKey = useMemo(() => new Map(rawItems.map((item) => [item.unique_key, assessDietarySafety(item, setupProfile?.dietary ?? null)])), [rawItems, setupProfile]);
-  const allItems = useMemo(() => rawItems.filter((item) => { const a = safetyByKey.get(item.unique_key); return !a || !isDietaryConflict(a); }), [rawItems, safetyByKey]);
+  const allItems = useMemo(() => rawItems.filter((item) => !isMenuItemBlocked(item, setupProfile?.dietary ?? null)), [rawItems, setupProfile]);
 
   const locationIdByGroup = useMemo(() => {
     const map: Record<string, string> = {};
@@ -154,7 +156,10 @@ export default function MenuPage() {
 
   const sortedItems = useMemo(
     () => [...groupFilteredItems].sort(
-      (a, b) => scoreMenuItem(b, phase, remainingBudget) - scoreMenuItem(a, phase, remainingBudget),
+      (a, b) =>
+        Number(b.available_now) - Number(a.available_now)
+        || roleRank(a.role) - roleRank(b.role)
+        || scoreMenuItem(b, phase, remainingBudget) - scoreMenuItem(a, phase, remainingBudget),
     ),
     [groupFilteredItems, phase, remainingBudget],
   );
@@ -163,6 +168,12 @@ export default function MenuPage() {
     () => filterMenuItems(sortedItems, activeFilter, search, false),
     [sortedItems, activeFilter, search],
   );
+
+  const stationSections = useMemo(
+    () => (selectedGroup ? buildStationSections(filterMenuItems(groupFilteredItems, activeFilter, search, false)) : null),
+    [selectedGroup, groupFilteredItems, activeFilter, search],
+  );
+  const everythingClosed = allItems.length > 0 && allItems.every((item) => item.served_today === false);
 
   useEffect(() => {
     const locationParam = searchParams.get("location");
@@ -208,37 +219,29 @@ export default function MenuPage() {
   }, []);
 
   const handleLog = useCallback(
-    async (item: FlatMenuItem) => {
-      if (!handle) { showToast("Sign in to log meals."); return; }
+    async (item: FlatMenuItem, selection: MealSelection = EMPTY_SELECTION): Promise<boolean> => {
+      if (!handle) { showToast("Sign in to log meals."); return false; }
       setLoggingId(item.unique_key);
       try {
-        const protein = item.protein_grams > 0
-          ? item.protein_grams
-          : estimateProteinGrams(item.name, item.description, item.calories);
-        const macros = estimateMacros(item.calories, protein);
-        const carbs  = (item.carbs_grams ?? 0) > 0 ? (item.carbs_grams as number) : macros.carbs;
-        const fat    = (item.fat_grams   ?? 0) > 0 ? (item.fat_grams   as number) : macros.fat;
-        await logFoodItem(handle.db, handle.uid, today, {
-          name:          item.name,
-          description:   item.description,
-          calories:      item.calories,
-          protein_grams: protein,
-          carbs_grams:   carbs,
-          fat_grams:     fat,
-          price:         item.price,
-          location_id:   item.location_id,
-          location_name: item.location_name,
-          is_custom:     false,
-          funding_source: "dining_plan",
-        });
+        await logFoodItem(handle.db, handle.uid, today, buildLogEntry(item, selection));
         showToast(`${item.name} logged ✓`);
+        return true;
       } catch {
         showToast("Couldn't log. Check your connection.");
+        return false;
       } finally {
         setLoggingId(null);
       }
     },
     [handle, today, showToast],
+  );
+
+  const handleCardLog = useCallback(
+    (item: FlatMenuItem) => {
+      if (needsChoices(item)) setDetailItem(item);
+      else void handleLog(item);
+    },
+    [handleLog],
   );
 
   return (
@@ -334,9 +337,11 @@ export default function MenuPage() {
             activeFilter={activeFilter}
             onFilter={setActiveFilter}
             items={displayItems}
+            stations={stationSections}
+            everythingClosed={everythingClosed}
             loading={dataLoading}
             error={dataError}
-            onLog={handleLog}
+            onLog={handleCardLog}
             onOpen={setDetailItem}
             loggingId={loggingId}
             totalItems={allItems.length}
@@ -363,7 +368,8 @@ export default function MenuPage() {
       <MealDetailSheet
         item={detailItem}
         onClose={() => setDetailItem(null)}
-        onLog={async (i) => { await handleLog(i); setDetailItem(null); }}
+        onLog={async (i, selection) => { if (await handleLog(i, selection)) setDetailItem(null); }}
+        allItems={rawItems}
         isLogging={loggingId === detailItem?.unique_key}
       />
     </div>
@@ -378,6 +384,8 @@ function MenuTabContent({
   activeFilter,
   onFilter,
   items,
+  stations,
+  everythingClosed,
   loading,
   error,
   onLog,
@@ -394,6 +402,8 @@ function MenuTabContent({
   activeFilter:    MenuFilter;
   onFilter:        (f: MenuFilter) => void;
   items:           FlatMenuItem[];
+  stations:        StationSection[] | null;
+  everythingClosed: boolean;
   loading:         boolean;
   error:           string | null;
   onLog:           (item: FlatMenuItem) => void;
@@ -406,6 +416,21 @@ function MenuTabContent({
   const [filterOpen, setFilterOpen] = useState(false);
   const activeCount = (selectedGroup ? 1 : 0) + (activeFilter !== "all" ? 1 : 0);
   const activeFilterLabel = filters.find((f) => f.value === activeFilter)?.label ?? "";
+  const cards = (list: FlatMenuItem[]) => (
+    <div className="grid grid-cols-2 gap-3">
+      {list.map((item, i) => (
+        <MealCard
+          key={item.unique_key}
+          item={item}
+          index={i}
+          onLog={onLog}
+          onOpen={onOpen}
+          isLogging={loggingId === item.unique_key}
+          safety={safetyByKey.get(item.unique_key)}
+        />
+      ))}
+    </div>
+  );
 
   return (
     <div className="flex-1 px-5 pb-6 pt-4">
@@ -496,21 +521,61 @@ function MenuTabContent({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-3">
-            {items.map((item, i) => (
-              <MealCard
-                key={item.unique_key}
-                item={item}
-                index={i}
-                onLog={onLog}
-                onOpen={onOpen}
-                isLogging={loggingId === item.unique_key}
-                safety={safetyByKey.get(item.unique_key)}
-              />
-            ))}
-          </div>
+          <>
+            {!stations && everythingClosed && <ClosedNotice />}
+            {stations ? <StationMenus stations={stations} cards={cards} /> : cards(items)}
+          </>
         )}
       </div>
+    </div>
+  );
+}
+
+function ClosedNotice() {
+  return (
+    <p className="mb-3 rounded-[12px] bg-warning/15 px-3 py-2 text-[12px] font-bold text-warning">
+      Closed today · showing a typical menu
+    </p>
+  );
+}
+
+function StationMenus({ stations, cards }: {
+  stations: StationSection[];
+  cards: (items: FlatMenuItem[]) => ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-7">
+      {stations.map((station) => (
+        <section key={station.id} aria-label={station.name}>
+          <h2 className="mb-2 font-display text-[18px] font-extrabold text-ink">{station.name}</h2>
+          {station.closedToday && <ClosedNotice />}
+          <div className="flex flex-col gap-6">
+            {station.menus.map((menu) => (
+              <div key={menu.key}>
+                {menu.name && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2">
+                    <h3 className="text-[14px] font-extrabold text-ink">{menu.name}</h3>
+                    {menu.servingNow && (
+                      <span className="rounded-full bg-success/15 px-2 py-0.5 text-[10px] font-bold text-success">Serving now</span>
+                    )}
+                    {menu.schedule && !station.closedToday && (
+                      <span className="text-[11px] text-ink-faint">{menu.schedule}</span>
+                    )}
+                  </div>
+                )}
+                <div className="flex flex-col gap-4">
+                  {menu.categories.map((category) => (
+                    <div key={category.key}>
+                      <h4 className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-ink-faint">{category.name}</h4>
+                      {cards(category.items)}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

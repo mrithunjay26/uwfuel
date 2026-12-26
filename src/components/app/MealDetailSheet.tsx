@@ -1,48 +1,116 @@
 "use client";
 
 import Image from "next/image";
-import { Check, Clock, Leaf, MapPin, Plus, ShoppingBag, X } from "lucide-react";
-import { estimateMacros, estimateProteinGrams } from "@/lib/utils/nutrition";
+import { useState, type ReactNode } from "react";
+import { AlertTriangle, Check, Clock, MapPin, Plus, ShoppingBag, X } from "lucide-react";
+import { MealCustomizer } from "@/components/app/MealCustomizer";
+import type { DietarySafetyProfile } from "@/lib/db/types";
+import { selectionWarnings } from "@/lib/dietary/choices";
 import { isOrderable, orderUrlFor, needsSearchAssist } from "@/lib/dining/ordering";
 import type { FlatMenuItem } from "@/lib/menu/flattenMenu";
+import {
+  EMPTY_SELECTION,
+  caloriesLabel,
+  needsChoices,
+  priceLabel,
+  sidesFor,
+  startingPrice,
+  totals,
+  validate,
+  type MealSelection,
+} from "@/lib/menu/customize";
+import { useOnboardingProfile } from "@/lib/hooks/useOnboardingProfile";
+import { formatMoney } from "@/lib/utils/nutrition";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 
 interface MealDetailSheetProps {
   item: FlatMenuItem | null;
   onClose: () => void;
-  onLog?: (item: FlatMenuItem) => void;
+  onLog?: (item: FlatMenuItem, selection: MealSelection) => void;
   isLogging?: boolean;
+  allItems?: FlatMenuItem[];
+  presetSides?: FlatMenuItem[];
+  actionLabel?: string;
 }
 
-export function MealDetailSheet({ item, onClose, onLog, isLogging }: MealDetailSheetProps) {
+export function MealDetailSheet({
+  item,
+  onClose,
+  onLog,
+  isLogging,
+  allItems = [],
+  presetSides = [],
+  actionLabel = "Log this meal",
+}: MealDetailSheetProps) {
+  const { profile } = useOnboardingProfile();
+  const dietary = profile?.dietary ?? null;
+  const [picked, setPicked] = useState<{ key: string; selection: MealSelection } | null>(null);
+  const customizable = item != null && needsChoices(item);
+
+  if (!item && picked) setPicked(null);
+
+  const selection: MealSelection = item && picked?.key === item.unique_key
+    ? picked.selection
+    : { ...EMPTY_SELECTION, sides: presetSides.map((side) => ({ item: side, quantity: 1 })) };
+
+  const stationSides = item ? sidesFor(item, allItems) : [];
+  const stationKeys = new Set(stationSides.map((side) => side.unique_key));
+  const sides = [...presetSides.filter((side) => !stationKeys.has(side.unique_key)), ...stationSides];
+
   return (
     <BottomSheet
       open={item != null}
       onClose={onClose}
       label={item?.name}
-      snapPoints={[0.6, 0.92]}
-      footer={item ? <DetailFooter item={item} onLog={onLog} isLogging={isLogging} /> : null}
+      snapPoints={customizable ? [0.92] : [0.6, 0.92]}
+      footer={item ? (
+        <DetailFooter
+          item={item}
+          selection={selection}
+          customizable={customizable}
+          dietary={dietary}
+          onLog={onLog}
+          isLogging={isLogging}
+          actionLabel={actionLabel}
+        />
+      ) : null}
     >
-      {item ? <DetailBody item={item} onClose={onClose} /> : null}
+      {item ? (
+        <DetailBody item={item} selection={selection} onClose={onClose}>
+          {customizable && (
+            <MealCustomizer
+              key={item.unique_key}
+              item={item}
+              sides={sides}
+              selection={selection}
+              onChange={(next) => setPicked({ key: item.unique_key, selection: next })}
+              dietary={dietary}
+            />
+          )}
+        </DetailBody>
+      ) : null}
     </BottomSheet>
   );
 }
 
-function DetailBody({ item, onClose }: { item: FlatMenuItem; onClose: () => void }) {
-  const protein = item.protein_grams > 0
-    ? item.protein_grams
-    : estimateProteinGrams(item.name, item.description, item.calories);
-  const macros = estimateMacros(item.calories, protein);
-  const carbs = (item.carbs_grams ?? 0) > 0 ? (item.carbs_grams as number) : macros.carbs;
-  const fat = (item.fat_grams ?? 0) > 0 ? (item.fat_grams as number) : macros.fat;
+function DetailBody({ item, selection, onClose, children }: {
+  item: FlatMenuItem;
+  selection: MealSelection;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
+  const total = totals(item, selection);
   const carbsEstimated = !((item.carbs_grams ?? 0) > 0);
   const fatEstimated = !((item.fat_grams ?? 0) > 0);
+  const calorieText = total.calories > 0
+    ? `${total.caloriesIncomplete ? "≥ " : ""}${Math.round(total.calories)}`
+    : "N/A";
 
   const macroCells = [
-    { label: "Calories", value: item.calories > 0 ? Math.round(item.calories).toString() : "N/A", unit: "", color: "text-flame" },
-    { label: "Protein", value: Math.round(protein).toString(), unit: "g", color: "text-protein" },
-    { label: "Carbs", value: Math.round(carbs).toString(), unit: carbsEstimated ? "g*" : "g", color: "text-carbs" },
-    { label: "Fat", value: Math.round(fat).toString(), unit: fatEstimated ? "g*" : "g", color: "text-fat" },
+    { label: "Calories", value: calorieText, unit: "", color: "text-flame" },
+    { label: "Protein", value: Math.round(total.protein).toString(), unit: "g", color: "text-protein" },
+    { label: "Carbs", value: Math.round(total.carbs).toString(), unit: carbsEstimated ? "g*" : "g", color: "text-carbs" },
+    { label: "Fat", value: Math.round(total.fat).toString(), unit: fatEstimated ? "g*" : "g", color: "text-fat" },
   ];
 
   const descText = (item.description ?? "").trim();
@@ -81,10 +149,10 @@ function DetailBody({ item, onClose }: { item: FlatMenuItem; onClose: () => void
         </span>
         <span className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-bold ${item.available_now ? "bg-success/15 text-success" : "bg-surface-3 text-ink-faint"}`}>
           <span className={`size-1.5 rounded-full ${item.available_now ? "bg-success" : "bg-ink-faint"}`} />
-          {item.available_now ? "Available now" : "Not served now"}
+          {item.available_now ? "Available now" : item.served_today === false ? "Closed today · typical menu" : "Not served now"}
         </span>
-        {item.price > 0 && (
-          <span className="ml-auto font-display text-[18px] font-extrabold text-ink">${item.price.toFixed(2)}</span>
+        {startingPrice(item) > 0 && (
+          <span className="ml-auto font-display text-[18px] font-extrabold text-ink">{priceLabel(item)}</span>
         )}
       </div>
 
@@ -107,6 +175,8 @@ function DetailBody({ item, onClose }: { item: FlatMenuItem; onClose: () => void
       {(carbsEstimated || fatEstimated) && (
         <p className="mt-1.5 text-[10px] text-ink-faint">* carbs / fat estimated from calories &amp; protein</p>
       )}
+
+      {children}
 
       {showDescription && (
         <div className="mt-4">
@@ -131,26 +201,58 @@ function DetailBody({ item, onClose }: { item: FlatMenuItem; onClose: () => void
             ))}
           </div>
         </div>
-      ) : !item.is_beverage ? (
-        <p className="mt-4 flex items-center gap-1.5 text-[12px] font-semibold text-carbs">
-          <Leaf className="size-3.5" /> No listed allergens
+      ) : (
+        <p className="mt-4 text-[12px] font-semibold text-ink-soft">
+          UW doesn&apos;t list allergens for this item. Ask at the station if you have an allergy.
         </p>
-      ) : null}
+      )}
     </>
   );
 }
 
-function DetailFooter({ item, onLog, isLogging }: { item: FlatMenuItem; onLog?: (item: FlatMenuItem) => void; isLogging?: boolean }) {
+function DetailFooter({ item, selection, customizable, dietary, onLog, isLogging, actionLabel }: {
+  item: FlatMenuItem;
+  selection: MealSelection;
+  customizable: boolean;
+  dietary: DietarySafetyProfile | null;
+  onLog?: (item: FlatMenuItem, selection: MealSelection) => void;
+  isLogging?: boolean;
+  actionLabel: string;
+}) {
   const orderable = isOrderable(item);
+  const total = totals(item, selection);
+  const check = validate(item, selection);
+  const warnings = selectionWarnings(item, selection, dietary);
   return (
     <div className="flex flex-col gap-2">
+      {customizable && (
+        <>
+          <div aria-live="polite" className="flex items-baseline justify-between gap-3">
+            <span className="font-display text-[20px] font-extrabold text-ink">{formatMoney(total.price)}</span>
+            <span className="text-[13px] font-bold text-ink-soft">
+              {caloriesLabel(total.calories, total.caloriesIncomplete)} · {Math.round(total.protein)}g protein
+            </span>
+          </div>
+          {warnings.length > 0 && (
+            <div role="alert" className="flex items-start gap-2 rounded-[12px] bg-danger/10 px-3 py-2 text-[12px] font-semibold text-danger">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>{warnings.map((warning) => `${warning.name}: ${warning.reasons.join(", ")}`).join(". ")}</span>
+            </div>
+          )}
+          {check.missing.length > 0 && (
+            <p aria-live="polite" className="text-[12px] font-semibold text-ink-soft">
+              Still needed: {check.missing.join(", ")}
+            </p>
+          )}
+        </>
+      )}
       {onLog && (
         <button
-          onClick={() => onLog(item)}
-          disabled={isLogging}
+          onClick={() => onLog(item, selection)}
+          disabled={isLogging || !check.ok}
           className="press flex w-full items-center justify-center gap-2 rounded-[16px] bg-accent py-3.5 text-[15px] font-bold text-accent-contrast shadow-[var(--shadow-md)] disabled:opacity-60"
         >
-          {isLogging ? <><Check className="size-4" /> Logging…</> : <><Plus className="size-4" strokeWidth={2.5} /> Log this meal</>}
+          {isLogging ? <><Check className="size-4" /> Logging…</> : <><Plus className="size-4" strokeWidth={2.5} /> {actionLabel}</>}
         </button>
       )}
       {orderable && (

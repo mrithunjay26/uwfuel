@@ -36,9 +36,11 @@ export function LoggedFoodSheet({ entry, onClose, onDelete, onSave }: LoggedFood
 
   function saveEdit() {
     if (!entry) return;
+    const calories = Math.max(0, Math.round(Number(draft.calories) || 0));
     onSave?.(entry.id, {
+      ...(entry.calories_incomplete && calories !== Math.round(entry.calories) ? { calories_incomplete: false } : {}),
       name: draft.name.trim() || entry.name,
-      calories: Math.max(0, Math.round(Number(draft.calories) || 0)),
+      calories,
       protein_grams: Math.max(0, Math.round(Number(draft.protein) || 0)),
       carbs_grams: Math.max(0, Math.round(Number(draft.carbs) || 0)),
       fat_grams: Math.max(0, Math.round(Number(draft.fat) || 0)),
@@ -53,7 +55,7 @@ export function LoggedFoodSheet({ entry, onClose, onDelete, onSave }: LoggedFood
   const fat = entry?.fat_grams ?? 0;
   const cells = entry
     ? [
-        { label: "Calories", value: Math.round(entry.calories).toString(), unit: "", color: "text-flame" },
+        { label: "Calories", value: `${entry.calories_incomplete ? "≥ " : ""}${Math.round(entry.calories)}`, unit: "", color: "text-flame" },
         { label: "Protein", value: Math.round(entry.protein_grams).toString(), unit: "g", color: "text-protein" },
         { label: "Carbs", value: Math.round(carbs).toString(), unit: "g", color: "text-carbs" },
         { label: "Fat", value: Math.round(fat).toString(), unit: "g", color: "text-fat" },
@@ -171,7 +173,40 @@ export function LoggedFoodSheet({ entry, onClose, onDelete, onSave }: LoggedFood
             </div>
           )}
 
-          {entry.description && (
+          {entry.selections && entry.selections.length > 0 && (
+            <div className="mt-4">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-ink-faint">What you picked</p>
+              <ul className="mt-1.5 flex flex-col gap-1.5">
+                {entry.selections.map((choice, index) => (
+                  <li key={index} className="flex items-baseline justify-between gap-3 rounded-[12px] bg-surface-2 px-3 py-2">
+                    <span className="min-w-0">
+                      <span className="block text-[13px] font-bold text-ink">
+                        {choice.quantity !== 1 ? `${choice.quantity}× ` : ""}{choice.name}
+                      </span>
+                      <span className="block text-[11px] text-ink-soft">
+                        {choice.source === "station" ? "Added from the station" : choice.group}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right text-[11px] font-semibold text-ink-soft">
+                      {choice.price > 0 && (
+                        <span className="block text-ink">
+                          {choice.source === "size" ? "" : "+"}{formatMoney(choice.price * choice.quantity)}
+                        </span>
+                      )}
+                      {typeof choice.calories === "number" ? `${Math.round(choice.calories * choice.quantity)} cal` : "cal n/a"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {entry.calories_incomplete && (
+                <p className="mt-1.5 text-[11px] text-ink-soft">
+                  UW doesn&apos;t publish calories for part of this meal, so the real total is higher.
+                </p>
+              )}
+            </div>
+          )}
+
+          {entry.description && !entry.selections?.length && (
             <div className="mt-4">
               <p className="text-[11px] font-bold uppercase tracking-wide text-ink-faint">Description</p>
               <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">{entry.description}</p>

@@ -19,6 +19,8 @@ import {
 } from "@/lib/utils/notifications";
 import { todayPacificKey } from "@/lib/firebase/dining";
 import type { ActivePlan, MealPlan, PlanMeal, MealType } from "@/lib/db/types";
+import { requiredPrompts, startingPrice } from "@/lib/menu/customize";
+import { uniqueDishes } from "@/lib/menu/sections";
 import type { FlatMenuItem } from "@/lib/menu/flattenMenu";
 
 const MEAL_COUNT_OPTIONS = [2, 3, 4, 5] as const;
@@ -75,8 +77,8 @@ export function MealPlannerSheet({ open, onClose, menuItems }: MealPlannerSheetP
     const targetKcal = dailyTargetCalories(weight, weeklyChange);
     const todayKey = todayPacificKey();
 
-    const sample = menuItems.slice(0, 60).map((i) =>
-      `- ${i.name} @ ${i.location_name} (~${i.calories} cal, ${i.protein_grams}g protein, $${i.price.toFixed(2)})`
+    const sample = uniqueDishes(menuItems.filter((i) => i.role !== "side")).slice(0, 60).map((i) =>
+      `- ${i.name} @ ${i.location_name} (~${i.calories} cal, ${i.protein_grams}g protein, $${startingPrice(i).toFixed(2)})${requiredPrompts(i).length ? ` [${requiredPrompts(i).join("; ")}]` : ""}`
     ).join("\n");
 
     const classCtx = todayStops.length > 0
