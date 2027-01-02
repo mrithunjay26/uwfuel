@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { CalendarPlus, Check, ChevronRight, CircleDollarSign, ClipboardCheck, Dumbbell, Eye, EyeOff, Gauge, Plus, ShieldCheck, Sparkles, WalletCards } from "lucide-react";
 import { useOnboardingProfile } from "@/lib/hooks/useOnboardingProfile";
@@ -17,8 +17,8 @@ import { buildDailyAgenda } from "@/lib/agenda/build";
 import { useCustomize } from "@/lib/customize/CustomizeContext";
 import { isHomeSectionVisible } from "@/lib/customize/homeSections";
 import { filterSafeCandidates } from "@/lib/dietary/safety";
-import { mergeClassSchedules, parseIcsSchedule } from "@/lib/schedule/ics";
-import { saveClassSchedule, saveFoodExpense, setOnboardingChecklistHidden } from "@/lib/db/userDb";
+import { ClassScheduleModal } from "@/components/app/ClassScheduleModal";
+import { saveFoodExpense, setOnboardingChecklistHidden } from "@/lib/db/userDb";
 import { useWorkoutScheduleOverrides } from "@/lib/hooks/useWorkoutScheduleOverrides";
 import { resolveWorkoutDay } from "@/lib/workout/schedule";
 import type { FoodExpenseCategory, FoodFundingSource } from "@/lib/db/types";
@@ -40,7 +40,7 @@ export function EverydayOverview({ today }: { today: string }) {
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseCategory, setExpenseCategory] = useState<FoodExpenseCategory>("groceries");
   const [saving, setSaving] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
 
   const budget = useMemo(() => computeBudgetSnapshot(setup, expenses, today), [setup, expenses, today]);
   const workoutDay = useMemo(() => resolveWorkoutDay(activeWorkout, scheduleOverrides, today)?.day ?? null, [activeWorkout, scheduleOverrides, today]);
@@ -57,12 +57,6 @@ export function EverydayOverview({ today }: { today: string }) {
     setExpenseAmount(""); setExpenseOpen(false); setSaving(false);
   }
 
-  async function importCalendar(file: File) {
-    if (!handle) return;
-    const imported = parseIcsSchedule(await file.text());
-    await saveClassSchedule(handle.db, handle.uid, mergeClassSchedules(schedule, imported));
-  }
-
   async function setChecklistHidden(hidden: boolean) {
     if (!handle) return;
     await setOnboardingChecklistHidden(handle.db, handle.uid, hidden).catch(() => {});
@@ -71,9 +65,10 @@ export function EverydayOverview({ today }: { today: string }) {
   if (setupLoading) return <div className="mb-5 h-40 rounded-[22px] skeleton" />;
   if (!setup) return <Link href="/setup" className="press mb-5 flex items-center gap-3 rounded-[20px] border border-accent/30 bg-accent-soft p-4"><span className="grid size-11 place-items-center rounded-[15px] bg-accent text-accent-contrast"><Sparkles className="size-5" /></span><span className="min-w-0 flex-1"><span className="block text-[14px] font-extrabold text-ink">Build your everyday setup</span><span className="block text-[11px] leading-relaxed text-ink-soft">Add your Dining Plan, personal budget, kitchen, and food rules.</span></span><ChevronRight className="size-4 text-accent" /></Link>;
 
+  const hasSchedule = Boolean(schedule && Object.keys(schedule).length);
   const checklist = [
     { label: "Everyday setup", done: true, href: "/setup", icon: ShieldCheck },
-    { label: "Class schedule", done: todayStops.length > 0 || Boolean(schedule && Object.keys(schedule).length), href: "#calendar-import", icon: CalendarPlus },
+    { label: "Class schedule", done: hasSchedule, href: "#calendar-import", icon: CalendarPlus },
     { label: "Nutrition goal", done: Boolean(goal), href: "/progress", icon: Gauge },
     { label: "Training plan", done: Boolean(activeWorkout), href: "/workout", icon: Dumbbell },
     { label: "AI (optional)", done: hasCohere, href: "/setup/ai", icon: Sparkles },
@@ -81,6 +76,7 @@ export function EverydayOverview({ today }: { today: string }) {
   ];
 
   return <div className="mb-6 flex flex-col gap-4">
+    <ClassScheduleModal open={scheduleOpen} initial={schedule} onClose={() => setScheduleOpen(false)} startImport={!hasSchedule} />
     {show("nextMoves") && <section className="glass-panel rounded-[22px] p-4">
       <div className="flex items-center justify-between"><div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-accent">Right now</p><h2 className="mt-1 font-display text-[18px] font-extrabold text-ink">Do these next</h2></div><Sparkles className="size-5 text-accent" /></div>
       <div className="mt-3 flex flex-col gap-2">{agenda.slice(0, 4).map((item) => <Link key={item.id} href={item.href} className="press flex items-center gap-3 rounded-[16px] bg-surface-2 p-3"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><ChevronRight className="size-4" /></span><span className="min-w-0 flex-1"><span className="block text-[10px] font-bold uppercase tracking-wide text-ink-faint">{item.eyebrow}</span><span className="block truncate text-[13px] font-extrabold text-ink">{item.title}</span><span className="block truncate text-[11px] text-ink-soft">{item.detail}</span></span><span className="text-[10px] font-bold text-accent-ink">{item.action}</span></Link>)}</div>
@@ -98,9 +94,8 @@ export function EverydayOverview({ today }: { today: string }) {
 
     {show("checklist") && (!setup.checklist_hidden ? <section id="calendar-import" className="glass-panel rounded-[22px] p-4">
       <div className="flex items-center justify-between"><div className="flex items-center gap-2"><CalendarPlus className="size-[18px] text-accent" /><h2 className="font-display text-[16px] font-extrabold text-ink">Setup checklist</h2></div><div className="flex items-center gap-2"><span className="text-[11px] font-bold text-ink-faint">{checklist.filter((item) => item.done).length}/{checklist.length}</span><button aria-label="Hide setup checklist" title="Hide checklist" onClick={() => void setChecklistHidden(true)} className="grid size-8 place-items-center rounded-full bg-surface-2 text-ink-faint hover:text-ink"><EyeOff className="size-3.5" /></button></div></div>
-      <div className="mt-3 grid grid-cols-2 gap-2">{checklist.map((item) => item.label === "Class schedule" ? <button key={item.label} onClick={() => fileRef.current?.click()} className="flex items-center gap-2 rounded-[13px] bg-surface-2 p-2.5 text-left"><Status done={item.done} /><span className="text-[11px] font-bold text-ink">{item.label}</span></button> : <Link key={item.label} href={item.href} className="flex items-center gap-2 rounded-[13px] bg-surface-2 p-2.5"><Status done={item.done} /><span className="text-[11px] font-bold text-ink">{item.label}</span></Link>)}</div>
-      <input ref={fileRef} type="file" accept=".ics,text/calendar" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importCalendar(file); }} />
-      <p className="mt-2 flex items-center gap-1.5 text-[10px] text-ink-faint"><CalendarPlus className="size-3" /> Class import accepts an .ics calendar and merges it with manual entries.</p>
+      <div className="mt-3 grid grid-cols-2 gap-2">{checklist.map((item) => item.label === "Class schedule" ? <button key={item.label} onClick={() => setScheduleOpen(true)} className="flex items-center gap-2 rounded-[13px] bg-surface-2 p-2.5 text-left"><Status done={item.done} /><span className="text-[11px] font-bold text-ink">{item.label}</span></button> : <Link key={item.label} href={item.href} className="flex items-center gap-2 rounded-[13px] bg-surface-2 p-2.5"><Status done={item.done} /><span className="text-[11px] font-bold text-ink">{item.label}</span></Link>)}</div>
+      <p className="mt-2 flex items-center gap-1.5 text-[10px] text-ink-faint"><CalendarPlus className="size-3" /> Paste your classes or use an .ics calendar file.</p>
     </section> : <button onClick={() => void setChecklistHidden(false)} className="press mx-auto flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[10px] font-semibold text-ink-faint hover:bg-surface-2 hover:text-ink"><Eye className="size-3" /> Show setup checklist</button>)}
   </div>;
 }

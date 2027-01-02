@@ -7,19 +7,35 @@ function valueOf(lines: string[], key: string) {
   const line = lines.find((item) => item.startsWith(`${key}:`) || item.startsWith(`${key};`));
   return line?.slice(line.indexOf(":") + 1).replace(/\\,/g, ",").replace(/\\n/g, " ").trim() ?? "";
 }
-function timeOf(raw: string) {
-  const match = raw.match(/T(\d{2})(\d{2})/);
-  if (!match) return "";
-  return `${match[1]}:${match[2]}`;
-}
-function weekdayFromDate(raw: string): Weekday | null {
-  const match = raw.match(/(\d{4})(\d{2})(\d{2})/);
+const WEEK: Weekday[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+function dateOf(raw: string): Date | null {
+  const match = raw.match(/(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2}))?/);
   if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return (["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as Weekday[])[date.getDay()];
+  const [year, month, day, hour, minute] = match.slice(1).map((part) => Number(part ?? 0));
+  return raw.endsWith("Z")
+    ? new Date(Date.UTC(year, month - 1, day, hour, minute))
+    : new Date(year, month - 1, day, hour, minute);
+}
+function timeOf(raw: string) {
+  const date = /T\d{4}/.test(raw) ? dateOf(raw) : null;
+  if (!date) return "";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+function shiftDays(days: Weekday[], startRaw: string): Weekday[] {
+  const start = dateOf(startRaw);
+  if (!start || !startRaw.endsWith("Z")) return days;
+  const shift = start.getDay() - start.getUTCDay();
+  return days.map((day) => WEEK[(WEEK.indexOf(day) + shift + 7) % 7]);
+}
+function hasEnded(startRaw: string, rule: string, now: Date): boolean {
+  const until = rule.match(/UNTIL=([^;]+)/)?.[1];
+  if (rule && !until) return false;
+  const last = dateOf(until ?? startRaw);
+  return last !== null && last.getTime() < new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
 
-export function parseIcsSchedule(text: string): ClassSchedule {
+export function parseIcsSchedule(text: string, now = new Date()): ClassSchedule {
   const lines = unfold(text);
   const events: string[][] = [];
   let current: string[] | null = null;
@@ -33,8 +49,10 @@ export function parseIcsSchedule(text: string): ClassSchedule {
     const startRaw = valueOf(event, "DTSTART");
     const endRaw = valueOf(event, "DTEND");
     const rule = valueOf(event, "RRULE");
+    if (hasEnded(startRaw, rule, now)) return;
     const byDay = rule.match(/BYDAY=([^;]+)/)?.[1]?.split(",").map((code) => DAY_CODES[code]).filter(Boolean) ?? [];
-    const days = byDay.length ? byDay : [weekdayFromDate(startRaw)].filter(Boolean) as Weekday[];
+    const start = dateOf(startRaw);
+    const days = byDay.length ? shiftDays(byDay, startRaw) : start ? [WEEK[start.getDay()]] : [];
     const stop: ClassStop = {
       id: valueOf(event, "UID") || `ics-${index}`,
       title: valueOf(event, "SUMMARY") || "Class",
@@ -50,14 +68,4 @@ export function parseIcsSchedule(text: string): ClassSchedule {
   });
   Object.values(schedule).forEach((stops) => stops?.sort((a, b) => a.start_time.localeCompare(b.start_time)));
   return schedule;
-}
-
-export function mergeClassSchedules(existing: ClassSchedule | null, imported: ClassSchedule): ClassSchedule {
-  const merged: ClassSchedule = { ...(existing ?? {}) };
-  (Object.keys(imported) as Weekday[]).forEach((day) => {
-    const byId = new Map((merged[day] ?? []).map((stop) => [stop.id, stop]));
-    (imported[day] ?? []).forEach((stop) => byId.set(stop.id, stop));
-    merged[day] = [...byId.values()].sort((a, b) => a.start_time.localeCompare(b.start_time));
-  });
-  return merged;
 }

@@ -87,6 +87,7 @@ export default function TodayPage() {
   const navTop = customize.navPosition === "top";
 
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [startImport, setStartImport] = useState(false);
   const [weekday, setWeekday] = useState<Weekday>(() => JS_DAY_TO_WEEKDAY[new Date().getDay()]);
   const isToday = weekday === JS_DAY_TO_WEEKDAY[new Date().getDay()];
 
@@ -283,7 +284,8 @@ export default function TodayPage() {
       <ClassScheduleModal
         open={scheduleOpen}
         initial={schedule}
-        onClose={() => setScheduleOpen(false)}
+        startImport={startImport}
+        onClose={() => { setScheduleOpen(false); setStartImport(false); }}
       />
 
       <AuroraHeader
@@ -291,12 +293,13 @@ export default function TodayPage() {
         subtitle={isToday ? "Today's route across campus" : `Your ${WEEKDAYS.find((w) => w.v === weekday)?.short} plan`}
         icon={<RouteIcon className="size-[18px]" />}
       >
-        <div className="no-scrollbar -mx-1 mt-3 flex gap-1.5 overflow-x-auto px-1">
+        <div className="mt-3 grid grid-cols-7 gap-1">
           {WEEKDAYS.map((d) => (
             <button
               key={d.v}
               onClick={() => chooseDay(d.v)}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-[12px] font-bold transition ${
+              aria-pressed={weekday === d.v}
+              className={`!min-w-0 rounded-full py-1.5 text-[12px] font-bold transition ${
                 weekday === d.v ? "bg-accent text-accent-contrast" : "glass-soft text-ink-soft"
               }`}
             >
@@ -319,7 +322,13 @@ export default function TodayPage() {
               onClick={() => setScheduleOpen(true)}
               className="press mt-4 rounded-full bg-accent px-5 py-2.5 text-[13px] font-bold text-accent-contrast"
             >
-              Set up my classes
+              Add my classes
+            </button>
+            <button
+              onClick={() => { setStartImport(true); setScheduleOpen(true); }}
+              className="press mt-1 rounded-full px-5 py-2.5 text-[13px] font-bold text-accent-ink"
+            >
+              Import my whole week
             </button>
           </div>
         ) : (

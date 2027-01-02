@@ -281,6 +281,7 @@ export interface ClassStop {
   lng: number | null;
   source: string;
   tag?: ScheduleTag;
+  quarter?: string;
 }
 
 export type Weekday =

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Building2, Check, ChevronDown, ChevronUp, Copy, MapPin, Plus, Repeat, Route,
+  Building2, CalendarPlus, Check, ChevronDown, ChevronUp, Copy, MapPin, Plus, Repeat, Route,
   Search, Star, Trash2, X,
 } from "lucide-react";
 import { useUserDb } from "@/lib/hooks/useUserDb";
@@ -13,6 +13,13 @@ import { ClassLocationPicker } from "@/components/app/ClassLocationPicker";
 import { DayRouteMap, type DayRoutePoint } from "@/components/app/DayRouteMap";
 import { CAMPUS_BUILDINGS, resolveCampusPlace } from "@/lib/campus/buildings";
 import { haptic } from "@/lib/utils/haptics";
+import { ScheduleCleanupSheet } from "@/components/app/ScheduleCleanupSheet";
+import { ScheduleImportSheet, type ScheduleImport } from "@/components/app/ScheduleImportSheet";
+import { fmtTime, toMinutes } from "@/lib/schedule/dayPlan";
+import { activeQuarter, isClassStop, quarterLabel, removeGroups, scheduleGroups } from "@/lib/schedule/quarters";
+import { WEEK_ORDER, applyImport } from "@/lib/schedule/textImport";
+import { useSheetDrag } from "@/lib/hooks/useSheetDrag";
+import { DragHandle } from "@/components/ui/DragHandle";
 import type { ClassSchedule, ClassStop, ScheduleTag, Weekday } from "@/lib/db/types";
 
 const WEEKDAYS: { key: Weekday; label: string }[] = [
@@ -29,6 +36,7 @@ interface ClassScheduleModalProps {
   open:    boolean;
   initial: ClassSchedule | null;
   onClose: () => void;
+  startImport?: boolean;
 }
 
 interface DraftStop {
@@ -40,6 +48,7 @@ interface DraftStop {
   lat:            number | null;
   lng:            number | null;
   tag:            ScheduleTag;
+  quarter?:       string;
 }
 
 const SCHEDULE_TAGS: { id: ScheduleTag; label: string; icon: string }[] = [
@@ -70,6 +79,7 @@ function newStop(): DraftStop {
     lat: null,
     lng: null,
     tag: "class",
+    quarter: activeQuarter(),
   };
 }
 
@@ -84,44 +94,80 @@ function sameStop(a: DraftStop, b: DraftStop): boolean {
     && a.start_time === b.start_time;
 }
 
-import { useSheetDrag } from "@/lib/hooks/useSheetDrag";
-import { DragHandle } from "@/components/ui/DragHandle";
+function toDraft(schedule: ClassSchedule | null): Record<Weekday, DraftStop[]> {
+  const week = emptyWeek();
+  for (const day of WEEK_ORDER) {
+    week[day] = (schedule?.[day] ?? []).map((stop) => ({
+      id:             stop.id || crypto.randomUUID(),
+      title:          stop.title ?? "",
+      building_label: stop.building_label,
+      start_time:     stop.start_time,
+      end_time:       stop.end_time,
+      lat:            stop.lat ?? null,
+      lng:            stop.lng ?? null,
+      tag:            stop.tag ?? "class",
+      quarter:        stop.quarter,
+    }));
+  }
+  return week;
+}
 
-export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModalProps) {
+function toSchedule(draft: Record<Weekday, DraftStop[]>): ClassSchedule {
+  const out: ClassSchedule = {};
+  for (const day of WEEK_ORDER) {
+    const stops = draft[day].filter((stop) => stop.building_label.trim() || stop.title.trim());
+    if (stops.length === 0) continue;
+    out[day] = stops
+      .sort((a, b) => a.start_time.localeCompare(b.start_time))
+      .map(({ quarter, ...stop }): ClassStop => ({
+        ...stop,
+        title:          stop.title.trim(),
+        building_label: stop.building_label.trim() || stop.title.trim(),
+        source:         "manual",
+        ...(quarter && isClassStop(stop) ? { quarter } : {}),
+      }));
+  }
+  return out;
+}
+
+function firstDay(): Weekday {
+  const today = WEEK_ORDER[(new Date().getDay() + 6) % 7];
+  return today === "saturday" || today === "sunday" ? "monday" : today;
+}
+
+export function ClassScheduleModal({ open, ...props }: ClassScheduleModalProps) {
+  return open ? <ScheduleEditor {...props} /> : null;
+}
+
+function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassScheduleModalProps, "open">) {
   const drag = useSheetDrag(onClose);
   const handle = useUserDb();
   const { places: savedPlaces } = useSavedPlaces();
 
-  const [activeDay,  setActiveDay]  = useState<Weekday>("monday");
-  const [schedule,   setSchedule]   = useState<Record<Weekday, DraftStop[]>>(emptyWeek);
+  const [activeDay,  setActiveDay]  = useState<Weekday>(firstDay);
+  const [schedule,   setSchedule]   = useState(() => toDraft(initial));
   const [saving,     setSaving]     = useState(false);
   const [error,      setError]      = useState<string | null>(null);
   const [pinningId,  setPinningId]  = useState<string | null>(null);
   const [pickerId,   setPickerId]   = useState<string | null>(null);
   const [repeatId,   setRepeatId]   = useState<string | null>(null);
-  const [showDayMap, setShowDayMap] = useState(true);
+  const [showDayMap, setShowDayMap] = useState(false);
   const [copyOpen,   setCopyOpen]   = useState(false);
+  const [editingId,  setEditingId]  = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(startImport);
+  const [cleanOpen,  setCleanOpen]  = useState(false);
+  const [notice,     setNotice]     = useState<{ text: string; before: ClassSchedule } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!initial) return;
-    const next = emptyWeek();
-    (Object.keys(initial) as Weekday[]).forEach((day) => {
-      next[day] = (initial[day] ?? []).map((s: ClassStop) => ({
-        id:             s.id || crypto.randomUUID(),
-        title:          s.title ?? "",
-        building_label: s.building_label,
-        start_time:     s.start_time,
-        end_time:       s.end_time,
-        lat:            s.lat ?? null,
-        lng:            s.lng ?? null,
-        tag:            s.tag ?? "class",
-      }));
-    });
-    setSchedule(next);
+  const [loaded,     setLoaded]     = useState(initial);
+  if (loaded !== initial) {
+    setLoaded(initial);
+    setSchedule(toDraft(initial));
     setPinningId(null);
     setPickerId(null);
     setRepeatId(null);
-  }, [initial, open]);
+    setEditingId(null);
+  }
 
   const dayRoutePoints = useMemo<DayRoutePoint[]>(() => {
     return schedule[activeDay]
@@ -174,8 +220,10 @@ export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModa
   function addStop() {
     const stop = newStop();
     mutateDay(activeDay, (list) => [...list, stop]);
+    setEditingId(stop.id);
     setPickerId(stop.id);
     haptic("light");
+    requestAnimationFrame(() => document.getElementById(`stop-${stop.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
   }
 
   function removeStop(id: string) {
@@ -247,43 +295,70 @@ export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModa
     haptic("medium");
   }
 
-  async function handleSave() {
-    if (!handle) return;
+  function chooseDay(day: Weekday) {
+    setActiveDay(day);
+    setCopyOpen(false);
+    setPickerId(null);
+    setRepeatId(null);
+    setPinningId(null);
+    setEditingId(null);
+    listRef.current?.scrollTo({ top: 0 });
+  }
+
+  async function persist(next: ClassSchedule): Promise<boolean> {
+    if (!handle) {
+      setError("Log in again, then retry.");
+      return false;
+    }
     setSaving(true);
     setError(null);
     try {
-      const payload: ClassSchedule = {};
-      (Object.keys(schedule) as Weekday[]).forEach((day) => {
-        const dayStops = schedule[day].filter((s) => s.building_label.trim() || s.title.trim());
-        if (dayStops.length > 0) {
-          payload[day] = dayStops
-            .slice()
-            .sort((a, b) => a.start_time.localeCompare(b.start_time))
-            .map((s): ClassStop => ({
-              id:             s.id,
-              title:          s.title.trim(),
-              building_label: s.building_label.trim() || s.title.trim(),
-              start_time:     s.start_time,
-              end_time:       s.end_time,
-              lat:            s.lat,
-              lng:            s.lng,
-              source:         "manual",
-              tag:            s.tag ?? "class",
-            }));
-        }
-      });
-      await saveClassSchedule(handle.db, handle.uid, payload);
-      onClose();
+      await saveClassSchedule(handle.db, handle.uid, next);
+      setSchedule(toDraft(next));
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Save failed.");
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  if (!open) return null;
+  async function handleSave() {
+    if (await persist(toSchedule(schedule))) onClose();
+  }
 
-  const totalClasses = (Object.keys(schedule) as Weekday[])
+  async function runImport({ entries, mode, quarter }: ScheduleImport): Promise<boolean> {
+    const before = toSchedule(schedule);
+    const next = applyImport(before, entries, { mode, quarter, savedPlaces });
+    const saved = await persist(next);
+    if (saved) {
+      haptic("success");
+      setNotice({ text: `Your ${quarterLabel(quarter)} week is saved.`, before });
+      if (!next[activeDay]) setActiveDay(WEEK_ORDER.find((day) => next[day]) ?? activeDay);
+    }
+    setImportOpen(false);
+    return saved;
+  }
+
+  async function runCleanup(keys: string[]): Promise<boolean> {
+    const before = toSchedule(schedule);
+    const saved = await persist(removeGroups(before, keys));
+    if (saved) {
+      haptic("medium");
+      setNotice({ text: "Old classes deleted.", before });
+    }
+    setCleanOpen(false);
+    return saved;
+  }
+
+  async function undo() {
+    if (notice && await persist(notice.before)) setNotice(null);
+  }
+
+  const saved = toSchedule(schedule);
+  const past = scheduleGroups(saved, activeQuarter()).filter((group) => group.kind === "past");
+  const totalStops = (Object.keys(schedule) as Weekday[])
     .reduce((n, d) => n + schedule[d].filter((s) => s.building_label.trim() || s.title.trim()).length, 0);
 
   return (
@@ -293,100 +368,83 @@ export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModa
         role="dialog"
         aria-modal="true"
         aria-label="Class schedule"
-        className="glass-strong animate-rise fixed inset-x-0 bottom-0 z-50 mx-auto max-w-[480px] rounded-t-[28px] px-5 pb-[max(env(safe-area-inset-bottom),24px)] pt-5"
-        style={{ maxHeight: "94dvh", display: "flex", flexDirection: "column", ...drag.sheetStyle }}
+        className="glass-strong animate-rise fixed inset-x-0 bottom-0 z-50 mx-auto flex h-[94dvh] max-w-[480px] flex-col rounded-t-[28px] pt-3"
+        style={drag.sheetStyle}
       >
-        <DragHandle handleProps={drag.handleProps} className="mb-1.5" />
+        <DragHandle handleProps={drag.handleProps} />
 
-        <div className="flex items-center justify-between">
+        <div className="flex shrink-0 items-center justify-between px-5">
           <div>
             <h2 className="font-display text-[20px] font-extrabold text-ink">Class Schedule</h2>
             <p className="text-[11px] text-ink-soft">
-              {totalClasses === 0 ? "Add your timetable once — the app plans around it." : `${totalClasses} class${totalClasses === 1 ? "" : "es"} this week`}
+              {totalStops === 0 ? "Add your timetable once and the app plans around it." : `${totalStops} stop${totalStops === 1 ? "" : "s"} this week`}
             </p>
           </div>
-          <button onClick={onClose} className="grid size-9 place-items-center rounded-full bg-surface-3 text-ink-soft">
+          <button onClick={onClose} aria-label="Close" className="grid size-11 place-items-center rounded-full bg-surface-3 text-ink-soft">
             <X className="size-4" />
           </button>
         </div>
 
-        <div className="no-scrollbar mt-3 flex gap-1.5 overflow-x-auto">
+        <div role="group" aria-label="Day of the week" className="mt-2 grid shrink-0 grid-cols-7 gap-1 border-b border-line/60 px-4 pb-3">
           {WEEKDAYS.map(({ key, label }) => {
             const count = schedule[key].filter((s) => s.building_label.trim() || s.title.trim()).length;
+            const on = activeDay === key;
             return (
               <button
                 key={key}
-                onClick={() => { setActiveDay(key); setCopyOpen(false); setPickerId(null); setRepeatId(null); }}
-                className={`relative shrink-0 rounded-[10px] px-3 py-1.5 text-[12px] font-bold transition ${
-                  activeDay === key ? "bg-accent text-accent-contrast" : "bg-surface-2 text-ink-soft"
+                onClick={() => chooseDay(key)}
+                aria-pressed={on}
+                aria-label={`${label}, ${count} stop${count === 1 ? "" : "s"}`}
+                className={`flex !min-w-0 flex-col items-center justify-center rounded-[12px] py-1 text-[12px] font-bold leading-tight transition ${
+                  on ? "bg-accent text-accent-contrast" : "bg-surface-2 text-ink-soft"
                 }`}
               >
                 {label}
-                {count > 0 && (
-                  <span className={`ml-1 text-[10px] ${activeDay === key ? "text-accent-contrast/80" : "text-ink-faint"}`}>{count}</span>
-                )}
+                <span className={`text-[11px] ${on ? "text-accent-contrast" : "text-ink-faint"}`}>{count || "–"}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="mt-2 flex items-center gap-2">
-          <button
-            onClick={() => setCopyOpen((c) => !c)}
-            disabled={stops.length === 0}
-            className="press flex items-center gap-1.5 rounded-full bg-surface-2 px-3 py-1.5 text-[11px] font-bold text-ink-soft disabled:opacity-40"
-          >
-            <Copy className="size-3" /> Copy day to…
+        <div ref={listRef} data-schedule-scroll className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-4 pt-3">
+        {notice && (
+          <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-[12px] bg-success/15 px-3 py-1">
+            <span className="text-[12px] font-semibold text-ink">{notice.text}</span>
+            <button onClick={() => void undo()} disabled={saving} className="shrink-0 px-2 text-[12px] font-bold text-accent-ink underline">Undo</button>
+          </div>
+        )}
+        {!notice && past.length > 0 && (
+          <button onClick={() => setCleanOpen(true)} className="press mb-3 w-full rounded-[12px] bg-warning/15 px-3 py-2.5 text-left text-[12px] font-semibold text-ink">
+            You still have classes from {past.map((group) => group.label).join(" and ")}. <span className="font-bold text-accent-ink underline">Delete them</span>
           </button>
-          {stops.length > 0 && (
-            <button onClick={clearDay} className="press rounded-full px-2.5 py-1.5 text-[11px] font-bold text-danger">
-              Clear day
+        )}
+
+        <div className="flex gap-2">
+          <button
+            onClick={() => setImportOpen(true)}
+            className="press flex flex-1 items-center justify-center gap-1.5 rounded-[12px] bg-accent-soft px-3 py-2 text-[12px] font-bold text-accent-ink"
+          >
+            <CalendarPlus className="size-3.5" /> Import week
+          </button>
+          {totalStops > 0 && (
+            <button
+              onClick={() => setCleanOpen(true)}
+              className="press flex flex-1 items-center justify-center gap-1.5 rounded-[12px] bg-surface-2 px-3 py-2 text-[12px] font-bold text-danger"
+            >
+              <Trash2 className="size-3.5" /> Delete old
             </button>
           )}
         </div>
-        {copyOpen && (
-          <div className="mt-2 flex flex-wrap gap-1.5 rounded-[12px] bg-surface-2 p-2">
-            {WEEKDAYS.filter((d) => d.key !== activeDay).map((d) => (
-              <button
-                key={d.key}
-                onClick={() => copyDayTo(d.key)}
-                className="press rounded-full bg-surface px-2.5 py-1 text-[11px] font-bold text-ink"
-              >
-                + {d.label}
-              </button>
-            ))}
-          </div>
-        )}
 
-        {dayRoutePoints.length > 0 && (
-          <div className="mt-3">
-            <button
-              onClick={() => setShowDayMap((s) => !s)}
-              className="flex w-full items-center justify-between rounded-[12px] bg-surface-2 px-3 py-2"
-            >
-              <span className="flex items-center gap-2 text-[13px] font-bold text-ink">
-                <Route className="size-4 text-accent" />
-                Day route · {dayRoutePoints.length} stop{dayRoutePoints.length === 1 ? "" : "s"}
-              </span>
-              {showDayMap ? <ChevronUp className="size-4 text-ink-soft" /> : <ChevronDown className="size-4 text-ink-soft" />}
-            </button>
-            {showDayMap && (
-              <div className="mt-2 overflow-hidden rounded-[14px] border border-line" style={{ height: "180px" }}>
-                <DayRouteMap points={dayRoutePoints} className="h-full w-full" />
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="thin-scrollbar mt-3 flex-1 overflow-y-auto">
+        <div className="mt-3">
           {stops.length === 0 ? (
-            <div className="py-8 text-center">
+            <div className="py-6 text-center">
               <span className="text-2xl">📚</span>
               <p className="mt-2 text-[13px] font-semibold text-ink">No classes on {WEEKDAYS.find((d) => d.key === activeDay)?.label}</p>
-              <p className="text-[12px] text-ink-soft">Add one below, or copy another day over.</p>
+              <p className="text-[12px] text-ink-soft">Add one below, or import your whole week.</p>
             </div>
           ) : (
-            <div className="flex flex-col gap-3 pb-2">
+            <div className="flex flex-col gap-2">
               {stops.map((stop) => {
                 const isPinning = pinningId === stop.id;
                 const isPicking = pickerId === stop.id;
@@ -395,15 +453,46 @@ export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModa
                 const isSaved = savedPlaces.some((p) => p.label.toLowerCase() === stop.building_label.trim().toLowerCase());
                 const repeatDays = WEEKDAYS.filter((d) => d.key !== activeDay && schedule[d.key].some((s) => sameStop(s, stop)));
 
+                if (editingId !== stop.id) {
+                  return (
+                    <button
+                      key={stop.id}
+                      id={`stop-${stop.id}`}
+                      onClick={() => setEditingId(stop.id)}
+                      aria-expanded={false}
+                      className="press flex w-full items-center gap-3 rounded-[14px] bg-surface-2 px-3 py-2.5 text-left"
+                    >
+                      <span className="w-[62px] shrink-0">
+                        <span className="block text-[12px] font-extrabold text-ink">{fmtTime(toMinutes(stop.start_time))}</span>
+                        <span className="block text-[11px] text-ink-faint">{fmtTime(toMinutes(stop.end_time))}</span>
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13.5px] font-bold text-ink">{stop.title || stop.building_label || "Untitled"}</span>
+                        <span className={`block truncate text-[11px] ${hasPin ? "text-ink-soft" : "text-warning"}`}>
+                          {stop.building_label || "No building"}{hasPin ? "" : " · not pinned"}
+                        </span>
+                      </span>
+                      <ChevronDown className="size-4 shrink-0 text-ink-faint" />
+                    </button>
+                  );
+                }
+
                 return (
-                  <div key={stop.id} className="rounded-[14px] bg-surface-2 p-3">
+                  <div key={stop.id} id={`stop-${stop.id}`} className="scroll-mt-2 rounded-[14px] bg-surface-2 p-3">
+                    <button
+                      onClick={() => { setEditingId(null); setPickerId(null); setPinningId(null); setRepeatId(null); }}
+                      aria-expanded
+                      className="-mt-1 mb-1 flex w-full items-center justify-between text-[12px] font-bold text-ink-soft"
+                    >
+                      Editing <span className="flex items-center gap-1 text-accent-ink">Done <ChevronUp className="size-4" /></span>
+                    </button>
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
-                        placeholder="Class name — e.g. CSE 142"
+                        placeholder="Class name, like CSE 142"
                         value={stop.title}
                         onChange={(e) => updateStop(stop.id, "title", e.target.value)}
-                        className="flex-1 rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px] font-semibold text-ink outline-none placeholder:font-normal placeholder:text-ink-faint focus:border-accent"
+                        className="min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px] font-semibold text-ink outline-none placeholder:font-normal placeholder:text-ink-faint focus:border-accent"
                       />
                       <button
                         onClick={() => removeStop(stop.id)}
@@ -557,16 +646,67 @@ export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModa
           )}
         </div>
 
-        <div className="mt-3 flex flex-col gap-2.5">
+        <button
+          onClick={addStop}
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-[12px] border border-dashed border-line-strong py-2.5 text-[13px] font-semibold text-ink-soft"
+        >
+          <Plus className="size-4" /> Add class
+        </button>
+
+        {stops.length > 0 && (
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              onClick={() => setCopyOpen((c) => !c)}
+              aria-expanded={copyOpen}
+              className="press flex items-center gap-1.5 rounded-full px-2 py-1.5 text-[12px] font-bold text-ink-soft"
+            >
+              <Copy className="size-3" /> Copy day to…
+            </button>
+            <button onClick={clearDay} className="press rounded-full px-2 py-1.5 text-[12px] font-bold text-danger">
+              Clear {WEEKDAYS.find((d) => d.key === activeDay)?.label}
+            </button>
+          </div>
+        )}
+        {copyOpen && (
+          <div className="mt-2 flex flex-wrap gap-1.5 rounded-[12px] bg-surface-2 p-2">
+            {WEEKDAYS.filter((d) => d.key !== activeDay).map((d) => (
+              <button
+                key={d.key}
+                onClick={() => copyDayTo(d.key)}
+                className="press rounded-full bg-surface px-2.5 py-1 text-[11px] font-bold text-ink"
+              >
+                + {d.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {dayRoutePoints.length > 0 && (
+          <div className="mt-3">
+            <button
+              onClick={() => setShowDayMap((s) => !s)}
+              className="flex w-full items-center justify-between rounded-[12px] bg-surface-2 px-3 py-2"
+            >
+              <span className="flex items-center gap-2 text-[13px] font-bold text-ink">
+                <Route className="size-4 text-accent" />
+                Day route · {dayRoutePoints.length} stop{dayRoutePoints.length === 1 ? "" : "s"}
+              </span>
+              {showDayMap ? <ChevronUp className="size-4 text-ink-soft" /> : <ChevronDown className="size-4 text-ink-soft" />}
+            </button>
+            {showDayMap && (
+              <div className="mt-2 overflow-hidden rounded-[14px] border border-line" style={{ height: "180px" }}>
+                <DayRouteMap points={dayRoutePoints} className="h-full w-full" />
+              </div>
+            )}
+          </div>
+        )}
+
+        </div>
+
+        <div className="shrink-0 border-t border-line/60 px-5 pb-[max(env(safe-area-inset-bottom),16px)] pt-3">
+          {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
           <button
-            onClick={addStop}
-            className="flex w-full items-center justify-center gap-2 rounded-[12px] border border-dashed border-line-strong py-2.5 text-[13px] font-semibold text-ink-soft"
-          >
-            <Plus className="size-4" /> Add class
-          </button>
-          {error && <p className="text-[12px] text-danger">{error}</p>}
-          <button
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             disabled={saving}
             className="w-full rounded-[14px] bg-accent py-3 text-[14px] font-bold text-accent-contrast disabled:opacity-60"
           >
@@ -574,6 +714,22 @@ export function ClassScheduleModal({ open, initial, onClose }: ClassScheduleModa
           </button>
         </div>
       </div>
+
+      <ScheduleImportSheet
+        open={importOpen}
+        existing={saved}
+        savedLabels={savedPlaces.map((place) => place.label.toLowerCase())}
+        saving={saving}
+        onClose={() => setImportOpen(false)}
+        onImport={runImport}
+      />
+      <ScheduleCleanupSheet
+        open={cleanOpen}
+        existing={saved}
+        saving={saving}
+        onClose={() => setCleanOpen(false)}
+        onDelete={runCleanup}
+      />
     </Portal>
   );
 }
