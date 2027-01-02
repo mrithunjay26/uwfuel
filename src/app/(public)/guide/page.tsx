@@ -100,7 +100,7 @@ export default function GuidePage() {
           <Part n={1} id="ai-key" title="Get your free AI key" time="~4 min">
             <WhatIs term="an API key">
               Think of it like a personal password that lets UW Fuel talk to the AI (Cohere) <i>on your behalf</i>. It’s free,
-              it lives only on your device + your account, and you can delete it any time. Without it, the AI features stay locked.
+              it is encrypted and saved under your account, and you can delete it any time. Without it, the AI features stay locked.
             </WhatIs>
 
             <div className="mt-2 flex flex-col">
