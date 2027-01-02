@@ -453,8 +453,12 @@ export function CustomizerSheet({ open, onClose }: { open: boolean; onClose: () 
                 { v: "compact", label: "Compact" },
                 { v: "default", label: "Default" },
                 { v: "large", label: "Large" },
+                { v: "xlarge", label: "Extra large" },
               ]}
             />
+            {customize.navSize === "xlarge" && (
+              <p className="mt-2 text-[11px] text-ink-soft">Uses two rows when you have more than five tabs, so each button is wider. Hide tabs you don&apos;t use to get back to one row.</p>
+            )}
             <div className="mt-3">
               <Label>Center button shape</Label>
               <Chips<FabShape>

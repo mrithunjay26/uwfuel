@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -30,6 +31,7 @@ const NAV_SIZES: Record<NavSize, { icon: number; item: number; label: string; fa
   compact: { icon: 19, item: 50, label: "text-[9px]",  fab: 52, pad: 84 },
   default: { icon: 22, item: 58, label: "text-[10px]", fab: 60, pad: 94 },
   large:   { icon: 25, item: 66, label: "text-[11px]", fab: 70, pad: 104 },
+  xlarge:  { icon: 30, item: 66, label: "text-[13px]", fab: 78, pad: 170 },
 };
 
 const FAB_RADIUS: Record<FabShape, string> = {
@@ -70,11 +72,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     .filter((key) => showWorkoutTabs || !WORKOUT_PAGES.includes(key))
     .filter((key) => !hidden.has(key))
     .map((key) => NAV_PAGES[key]);
+  const grid = customize.navSize === "xlarge";
+  const gridTabs = (Object.keys(NAV_PAGES) as QuickAction[])
+    .map((key) => NAV_PAGES[key])
+    .filter((tab) => tab === primary || tabs.includes(tab));
+  const columns = gridTabs.length > 5 ? Math.ceil(gridTabs.length / 2) : gridTabs.length;
   const split = Math.ceil(tabs.length / 2);
   const leftTabs = tabs.slice(0, split);
   const rightTabs = tabs.slice(split);
 
   const isActive = (href: string) => isRouteActive(pathname, href);
+
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => {
+      if (nav.offsetHeight > 0) root.style.setProperty("--nav-space", `${nav.offsetHeight}px`);
+    });
+    observer.observe(nav);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--nav-space");
+    };
+  }, []);
 
   return (
     <TutorialProvider>
@@ -85,8 +107,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div
         className="flex-1"
         style={navTop
-          ? { paddingTop: `calc(${dims.pad}px + env(safe-area-inset-top))` }
-          : { paddingBottom: `calc(${dims.pad}px + env(safe-area-inset-bottom))` }}
+          ? { paddingTop: `calc(var(--nav-space, ${dims.pad - 6}px) + 6px)` }
+          : { paddingBottom: `calc(var(--nav-space, ${dims.pad - 6}px) + 6px)` }}
       >
         <div key={pathname} className="page-anim">{children}</div>
       </div>
@@ -94,18 +116,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <SyncStatus />
       <InstallBanner />
 
-      <nav className={`app-navigation fixed inset-x-0 z-40 ${navTop ? "top-0" : "bottom-0"}`}>
+      <nav ref={navRef} className={`app-navigation fixed inset-x-0 z-40 ${navTop ? "top-0" : "bottom-0"}`}>
         <div className={`relative mx-auto max-w-[480px] px-3 ${navTop ? "pt-[max(env(safe-area-inset-top),8px)]" : "pb-[max(env(safe-area-inset-bottom),10px)]"}`}>
-          {customize.showReachShortcut && secondary.href !== primary.href && (
+          {customize.showReachShortcut && secondary.href !== primary.href && !isActive("/chat") && (
             <Link
               href={secondary.href}
               onClick={() => haptic("light")}
               aria-label={`Quick open ${secondary.label}`}
-              className={`press tap-target absolute z-10 grid size-10 place-items-center rounded-full border border-line bg-surface/90 text-accent shadow-[var(--shadow-md)] backdrop-blur-xl ${customize.handedness === "left" ? "left-4" : "right-4"} ${navTop ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
+              className={`press tap-target absolute z-10 grid place-items-center rounded-full border border-line bg-surface/90 text-accent shadow-[var(--shadow-md)] backdrop-blur-xl ${grid ? "size-14" : "size-10"} ${customize.handedness === "left" ? "left-4" : "right-4"} ${navTop ? "top-[calc(100%+8px)]" : "bottom-[calc(100%+8px)]"}`}
             >
-              <SecondaryIcon className="size-[18px]" />
+              <SecondaryIcon style={{ width: dims.icon - 4, height: dims.icon - 4 }} />
             </Link>
           )}
+          {grid ? (
+            <div
+              className="glass-nav relative grid gap-1 rounded-[26px] p-1.5"
+              style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+            >
+              {gridTabs.map((t) => (
+                <NavItem key={t.href} {...t} active={isActive(t.href)} dims={dims} showLabel={customize.navLabels} filled={t === primary} />
+              ))}
+            </div>
+          ) : (
           <div className="glass-nav relative flex items-center gap-0.5 rounded-[26px] px-2 py-2.5">
             <div className="flex min-w-0 flex-1 items-center justify-around">
               {leftTabs.map((t) => (
@@ -136,6 +168,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </div>
           </div>
+          )}
         </div>
       </nav>
     </div>
@@ -154,6 +187,7 @@ function NavItem({
   active,
   dims,
   showLabel,
+  filled = false,
 }: {
   href: string;
   label: string;
@@ -161,21 +195,24 @@ function NavItem({
   active: boolean;
   dims: { icon: number; item: number; label: string };
   showLabel: boolean;
+  filled?: boolean;
 }) {
   return (
     <Link
       href={href}
       onClick={() => haptic("light")}
       aria-label={label}
+      aria-current={active ? "page" : undefined}
       data-tour={`nav-${href.slice(1)}`}
       className={cn(
         "press relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 py-1.5 font-semibold transition",
         dims.label,
-        active ? "text-accent" : "text-ink-faint",
+        filled ? "rounded-[18px] bg-accent text-accent-contrast" : active ? "text-accent" : "text-ink-faint",
+        filled && active && "ring-2 ring-accent/40",
       )}
-      style={{ maxWidth: dims.item + 12, minHeight: dims.item }}
+      style={{ maxWidth: dims.icon >= 30 ? undefined : dims.item + 12, minHeight: dims.item }}
     >
-      {active && (
+      {active && !filled && (
         <span aria-hidden className="absolute inset-x-0.5 inset-y-1 rounded-[15px] bg-accent-soft transition" />
       )}
       <span className="relative z-10 flex flex-col items-center gap-1">

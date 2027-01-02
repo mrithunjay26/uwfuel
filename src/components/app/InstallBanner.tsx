@@ -58,7 +58,7 @@ export function InstallBanner() {
   return (
     <div
       className="fixed inset-x-0 z-40 mx-auto max-w-[480px] px-3"
-      style={{ bottom: "calc(86px + env(safe-area-inset-bottom))" }}
+      style={{ bottom: "calc(var(--nav-space, 86px) + 8px)" }}
     >
       <div className="glass-strong animate-rise flex items-start gap-3 rounded-[18px] p-3.5 shadow-[var(--shadow-lg)]">
         <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent text-accent-contrast">

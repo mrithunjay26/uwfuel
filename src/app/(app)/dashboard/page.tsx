@@ -196,7 +196,7 @@ export default function DashboardPage() {
         />
       )}
       {scanToast && (
-        <div className="animate-rise fixed bottom-[100px] left-1/2 z-[90] -translate-x-1/2 rounded-[14px] bg-ink px-4 py-2.5 text-[13px] font-semibold text-surface shadow-[var(--shadow-lg)]">
+        <div className="animate-rise fixed bottom-[calc(var(--nav-space,88px)+12px)] left-1/2 z-[90] -translate-x-1/2 rounded-[14px] bg-ink px-4 py-2.5 text-[13px] font-semibold text-surface shadow-[var(--shadow-lg)]">
           {scanToast}
         </div>
       )}

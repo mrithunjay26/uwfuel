@@ -506,8 +506,8 @@ export default function TodayPage() {
             aria-label="My Day map"
             className="fixed inset-x-0 z-[35] mx-auto flex max-w-[480px] flex-col bg-bg"
             style={navTop
-              ? { top: "calc(74px + env(safe-area-inset-top))", bottom: 0 }
-              : { top: 0, bottom: "calc(80px + env(safe-area-inset-bottom))" }}
+              ? { top: "var(--nav-space, calc(74px + env(safe-area-inset-top)))", bottom: 0 }
+              : { top: 0, bottom: "var(--nav-space, calc(80px + env(safe-area-inset-bottom)))" }}
           >
             <div className={`on-map z-10 shrink-0 px-3 pb-2 ${navTop ? "pt-2" : "pt-[max(env(safe-area-inset-top),10px)]"}`}>
               <div className="flex items-center gap-2">

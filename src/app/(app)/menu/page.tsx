@@ -258,7 +258,7 @@ export default function MenuPage() {
       )}
 
       {toastMsg && (
-        <div className="animate-rise fixed bottom-[100px] left-1/2 z-50 -translate-x-1/2 rounded-[14px] bg-ink px-4 py-2.5 text-[13px] font-semibold text-surface shadow-[var(--shadow-lg)]">
+        <div className="animate-rise fixed bottom-[calc(var(--nav-space,88px)+12px)] left-1/2 z-50 -translate-x-1/2 rounded-[14px] bg-ink px-4 py-2.5 text-[13px] font-semibold text-surface shadow-[var(--shadow-lg)]">
           {toastMsg}
         </div>
       )}
@@ -687,8 +687,8 @@ function MapTabContent({
           <div
             className="fixed inset-x-0 z-[35] mx-auto flex max-w-[480px] flex-col bg-bg"
             style={navTop
-              ? { top: "calc(74px + env(safe-area-inset-top))", bottom: 0 }
-              : { top: 0, bottom: "calc(80px + env(safe-area-inset-bottom))" }}
+              ? { top: "var(--nav-space, calc(74px + env(safe-area-inset-top)))", bottom: 0 }
+              : { top: 0, bottom: "var(--nav-space, calc(80px + env(safe-area-inset-bottom)))" }}
           >
             <div className={`on-map z-10 flex shrink-0 items-center justify-between gap-2 px-4 pb-2 ${navTop ? "pt-2" : "pt-[max(env(safe-area-inset-top),10px)]"}`}>
               <p className="font-display text-[15px] font-extrabold text-ink">Where to eat</p>

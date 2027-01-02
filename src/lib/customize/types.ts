@@ -1,6 +1,6 @@
 export type BgStyle = "aurora" | "solid" | "gradient" | "mesh" | "preset" | "image";
 export type GlowLevel = "off" | "low" | "medium" | "high";
-export type NavSize = "compact" | "default" | "large";
+export type NavSize = "compact" | "default" | "large" | "xlarge";
 export type FabShape = "circle" | "squircle" | "square";
 export type FontChoice = "default" | "system" | "serif" | "mono";
 export type CornerStyle = "default" | "round" | "soft" | "sharp";
@@ -332,7 +332,7 @@ export function parseCustomize(raw: unknown): Customize {
     panel: (["default", "solid", "bordered", "minimal"] as PanelStyle[]).includes(v.panel as PanelStyle) ? (v.panel as PanelStyle) : DEFAULT_CUSTOMIZE.panel,
     pageAnim: (["none", "fade", "slideup", "slide", "scale"] as PageAnim[]).includes(v.pageAnim as PageAnim) ? (v.pageAnim as PageAnim) : DEFAULT_CUSTOMIZE.pageAnim,
     reduceMotion: typeof v.reduceMotion === "boolean" ? v.reduceMotion : DEFAULT_CUSTOMIZE.reduceMotion,
-    navSize: (["compact", "default", "large"] as NavSize[]).includes(v.navSize as NavSize) ? (v.navSize as NavSize) : DEFAULT_CUSTOMIZE.navSize,
+    navSize: (["compact", "default", "large", "xlarge"] as NavSize[]).includes(v.navSize as NavSize) ? (v.navSize as NavSize) : DEFAULT_CUSTOMIZE.navSize,
     navLabels: typeof v.navLabels === "boolean" ? v.navLabels : DEFAULT_CUSTOMIZE.navLabels,
     fabShape: (["circle", "squircle", "square"] as FabShape[]).includes(v.fabShape as FabShape) ? (v.fabShape as FabShape) : DEFAULT_CUSTOMIZE.fabShape,
     font: (["default", "system", "serif", "mono"] as FontChoice[]).includes(v.font as FontChoice) ? (v.font as FontChoice) : DEFAULT_CUSTOMIZE.font,

@@ -250,8 +250,8 @@ ${JSON.stringify(compactMenu, null, 1)}`;
 
   const navTop = customize.navPosition === "top";
   const columnHeight = navTop
-    ? "calc(100dvh - 74px - env(safe-area-inset-top))"
-    : "calc(100dvh - 80px - env(safe-area-inset-bottom))";
+    ? "calc(100dvh - var(--nav-space, calc(74px + env(safe-area-inset-top))) - 6px)"
+    : "calc(100dvh - var(--nav-space, calc(80px + env(safe-area-inset-bottom))) - 6px)";
 
   return (
     <div className="flex flex-col overflow-hidden" style={{ height: columnHeight }}>
