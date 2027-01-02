@@ -40,7 +40,7 @@ There is also a dorm pantry that suggests recipes from what you have.
 
 ### Meal planner
 
-The planner builds a day of meals from items on the menu, within a budget cap you set. Pin your class buildings and it suggests stops that fit your schedule, with Google Maps directions. You can save, edit, and reuse plans, and log any planned meal from the plan itself.
+The planner builds a day of meals from items on the menu, within a budget cap you set. Pin your class buildings and it suggests stops that fit your schedule, with Google Maps directions. To add a whole week of classes at once, paste them one per line (`CSE 142, MWF, 9:30-10:20, KNE 130`) or pick an `.ics` calendar file. When the quarter ends, you can delete its classes in one step. You can save, edit, and reuse plans, and log any planned meal from the plan itself.
 
 Nearby pick uses your location, with permission, to find one good item close to you that you can afford right now.
 
@@ -112,8 +112,9 @@ src/
     nutrition/         Scan client and estimate checks
     offline/           Local cache and queued writes
     planner/           Meal plan generation
+    schedule/          Class import, quarters, and day plans
     workout/           Plans, schedule shifts, exercise notes
-tests/                 Unit tests for menus and dish choices
+tests/                 Unit tests for menus, dish choices, and class import
 ```
 
 ## Getting started
