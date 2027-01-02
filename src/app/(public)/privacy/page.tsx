@@ -63,9 +63,9 @@ export default function PrivacyPage() {
           type in, your messages, and the dining menu, depending on the feature.
         </p>
         <p>
-          <b className="font-semibold text-ink">Meal and pantry scans</b> work differently. Your photos or description, any note you add, and your Cohere
+          <b className="font-semibold text-ink">Meal and pantry scans</b> work differently. Your photos or description, any note you add, the food list you ask it to correct, and your Cohere
           key go to UW Fuel’s server, which passes them to Cohere. If you have no key, or Cohere can’t answer, the
-          server may send the photos or description to a backup provider, Google Gemini or Anthropic, using UW Fuel’s
+          server may send all of that except your key to a backup provider, Google Gemini or Anthropic, using UW Fuel’s
           own key. Your Cohere key is never sent to a backup provider.
         </p>
         <p>

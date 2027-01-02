@@ -50,6 +50,8 @@ Take photos, attach ones you already have, or mix the two. One scan can use up t
 
 Each item comes back with a likely calorie range, a verdict (sources agree, looks reasonable, or double-check), and a list of what each food database says for that portion. You can fix the grams, rename an item to look it up again, or add another angle. Barcodes, search, and typing a meal in work too.
 
+If the scan got something wrong, tell it. "Add a side of fries, no beans" adds the fries, takes the beans off, and leaves the rest of your list alone. You see what changed and can undo it.
+
 ### Workouts
 
 - Log weight and reps per set, with a calendar, personal records, and volume charts.
@@ -62,7 +64,7 @@ Each item comes back with a likely calorie range, a verdict (sources agree, look
 
 Charts for calories, macros, weight, and spending, plus a food journal you can edit.
 
-UW Fuel installs to your home screen, sends meal reminders, and has light and dark themes. You can sign in with email or Google.
+UW Fuel installs to your home screen, sends meal reminders, and has light and dark themes. If the nav buttons feel small, pick Extra large under Customize. You can sign in with email or Google.
 
 ## How it fits together
 

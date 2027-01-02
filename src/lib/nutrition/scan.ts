@@ -1,4 +1,5 @@
 import type { EstimateEvidence } from "@/lib/nutrition/evidence";
+import type { RefineItem } from "@/lib/nutrition/refine";
 
 export const SCAN_ENABLED = process.env.NEXT_PUBLIC_SCAN_ENABLED === "true";
 
@@ -7,6 +8,7 @@ export const MAX_PHOTOS = 4;
 export type ScanSource = "vision" | "barcode" | "nlp" | "search";
 
 export interface ScannedFood {
+  ref?: number;
   name: string;
   grams?: number;
   calories: number;
@@ -58,6 +60,14 @@ export function scanImages(images: string[], keys?: ScanKeys, signal?: AbortSign
 
 export function scanText(text: string, keys?: ScanKeys, signal?: AbortSignal): Promise<ScanImageResult> {
   return postJson<ScanImageResult>("/api/nutrition/nlp", { text, ...keyBody(keys) }, signal);
+}
+
+export function refineScan(
+  input: { items: RefineItem[]; note: string; images?: string[]; description?: string },
+  keys?: ScanKeys,
+  signal?: AbortSignal,
+): Promise<ScanImageResult> {
+  return postJson<ScanImageResult>("/api/nutrition/refine", { ...input, cohereKey: keys?.cohereKey ?? undefined }, signal);
 }
 
 export function scanBarcode(code: string, signal?: AbortSignal): Promise<{ item: ScannedFood | null }> {

@@ -1,6 +1,7 @@
 import { extractJsonObject } from "@/lib/ai/json";
 
 export interface RawFood {
+  ref?: number;
   name: string;
   grams?: number;
   calories: number;
@@ -72,6 +73,7 @@ function coerce(parsed: unknown): VisionResult {
         const r = (raw ?? {}) as Record<string, unknown>;
         const num = (v: unknown) => (typeof v === "number" && isFinite(v) && v >= 0 ? v : 0);
         return {
+          ...(Number.isInteger(Number(r.ref)) && Number(r.ref) > 0 ? { ref: Number(r.ref) } : {}),
           name: String(r.name ?? "Food").slice(0, 80),
           grams: num(r.grams) || undefined,
           calories: Math.round(num(r.calories)),
@@ -138,17 +140,18 @@ async function postJsonRetry(url: string, init: RequestInit): Promise<unknown> {
   throw new UpstreamError(429, "Vision provider is rate-limited. Try again shortly.");
 }
 
-function promptWith(text: string | null, photos: number): string {
+function promptWith(text: string | null, photos: number, instruction?: string): string {
   const base = photos > 1 ? `${PROMPT} ${MULTI_PHOTO}` : PROMPT;
+  if (instruction) return `${base}\n\n${instruction}`;
   return text
     ? `${base}\n\nUser input / context (use it — it may state portion size, preparation, or exactly what's in frame): ${text}`
     : base;
 }
 
-async function callGemini(images: string[], text: string | null): Promise<VisionResult> {
+async function callGemini(images: string[], text: string | null, instruction?: string): Promise<VisionResult> {
   const key = process.env.GEMINI_API_KEY!;
   const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
-  const parts: unknown[] = [{ text: promptWith(text, images.length) }];
+  const parts: unknown[] = [{ text: promptWith(text, images.length, instruction) }];
   for (const image of images) {
     const { data, mime } = rawBase64(image);
     parts.push({ inline_data: { mime_type: mime, data } });
@@ -168,7 +171,7 @@ async function callGemini(images: string[], text: string | null): Promise<Vision
   return coerce(extractJsonObject(out));
 }
 
-async function callClaude(images: string[], text: string | null): Promise<VisionResult> {
+async function callClaude(images: string[], text: string | null, instruction?: string): Promise<VisionResult> {
   const key = process.env.ANTHROPIC_API_KEY!;
   const model = process.env.ANTHROPIC_MODEL || "claude-opus-4-8";
   const content: unknown[] = [];
@@ -176,7 +179,7 @@ async function callClaude(images: string[], text: string | null): Promise<Vision
     const { data, mime } = rawBase64(image);
     content.push({ type: "image", source: { type: "base64", media_type: mime, data } });
   }
-  content.push({ type: "text", text: promptWith(text, images.length) });
+  content.push({ type: "text", text: promptWith(text, images.length, instruction) });
   const json = (await postJsonRetry("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -190,8 +193,8 @@ async function callClaude(images: string[], text: string | null): Promise<Vision
   return coerce(extractJsonObject(out));
 }
 
-function multimodalContent(images: string[], text: string | null): unknown[] {
-  const content: unknown[] = [{ type: "text", text: promptWith(text, images.length) }];
+function multimodalContent(images: string[], text: string | null, instruction?: string): unknown[] {
+  const content: unknown[] = [{ type: "text", text: promptWith(text, images.length, instruction) }];
   for (const image of images) {
     const url = image.startsWith("data:") ? image : `data:image/jpeg;base64,${image}`;
     content.push({ type: "image_url", image_url: { url } });
@@ -199,14 +202,14 @@ function multimodalContent(images: string[], text: string | null): unknown[] {
   return content;
 }
 
-async function callCohere(apiKey: string, images: string[], text: string | null): Promise<VisionResult> {
+async function callCohere(apiKey: string, images: string[], text: string | null, instruction?: string): Promise<VisionResult> {
   const model = process.env.COHERE_VISION_MODEL || "command-a-vision-07-2025";
   const json = (await postJsonRetry("https://api.cohere.com/v2/chat", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
-      messages: [{ role: "user", content: multimodalContent(images, text) }],
+      messages: [{ role: "user", content: multimodalContent(images, text, instruction) }],
       temperature: 0.2,
       response_format: { type: "json_object" },
     }),
@@ -215,16 +218,17 @@ async function callCohere(apiKey: string, images: string[], text: string | null)
   return coerce(extractJsonObject(out));
 }
 
-function fallbackVision(images: string[], text: string | null): Promise<VisionResult> {
+function fallbackVision(images: string[], text: string | null, instruction?: string): Promise<VisionResult> {
   const p = fallbackProvider();
-  if (p === "claude") return callClaude(images, text);
-  return callGemini(images, text);
+  if (p === "claude") return callClaude(images, text, instruction);
+  return callGemini(images, text, instruction);
 }
 
 export async function visionAnalyze(opts: {
   images?: string[];
   text?: string;
   note?: string;
+  instruction?: string;
   cohereKey?: string;
 }): Promise<VisionResult> {
   const images = opts.images ?? [];
@@ -232,11 +236,11 @@ export async function visionAnalyze(opts: {
   let lastErr: unknown;
 
   if (opts.cohereKey) {
-    try { return await callCohere(opts.cohereKey, images, text); }
+    try { return await callCohere(opts.cohereKey, images, text, opts.instruction); }
     catch (e) { lastErr = e; }
   }
   if (fallbackConfigured()) {
-    try { return await fallbackVision(images, text); }
+    try { return await fallbackVision(images, text, opts.instruction); }
     catch (e) { lastErr = e; }
   }
 

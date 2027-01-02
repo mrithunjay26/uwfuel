@@ -13,8 +13,9 @@ import { useOnboardingProfile } from "@/lib/hooks/useOnboardingProfile";
 import { logFoodItem, saveInventoryFood, savePantryItem } from "@/lib/db/userDb";
 import { todayPacificKey } from "@/lib/firebase/dining";
 import { matchCampusItem } from "@/lib/nutrition/campusMatch";
-import { MAX_PHOTOS, lookupFoodData, scanImages, scanText, scanBarcode, searchFoods, type ScannedFood } from "@/lib/nutrition/scan";
+import { MAX_PHOTOS, lookupFoodData, refineScan, scanImages, scanText, scanBarcode, searchFoods, type ScannedFood } from "@/lib/nutrition/scan";
 import { assessEstimate, overallVerdict, type Assessment, type EstimateEvidence, type Verdict } from "@/lib/nutrition/evidence";
+import { applyPortionNote, mergeRefined, toRefineItems, type RefineChange } from "@/lib/nutrition/refine";
 import { EstimateCheck, VerdictChip } from "@/components/app/EstimateCheck";
 import { photoToJpeg } from "@/lib/utils/photos";
 import type { FlatMenuItem } from "@/lib/menu/flattenMenu";
@@ -57,6 +58,14 @@ interface EditableFood {
 interface BarcodeDetectorLike {
   detect: (source: CanvasImageSource) => Promise<{ rawValue: string }[]>;
 }
+
+interface Refined {
+  note: string;
+  changes: RefineChange[];
+  before: { foods: EditableFood[]; ingredients: string[]; applied: string[] };
+}
+
+const CHANGE_LABEL: Record<RefineChange["kind"], string> = { added: "Added", removed: "Removed", portion: "New amount", swapped: "Corrected" };
 
 let _uid = 0;
 const nextId = () => `f${++_uid}`;
@@ -160,6 +169,14 @@ export function MealScannerSheet({
   const [note, setNote] = useState("");
   const [lastScan, setLastScan] = useState<{ kind: "photos" } | { kind: "text"; data: string } | null>(null);
   const [photos, setPhotos] = useState<string[]>([]);
+  const [refining, setRefining] = useState(false);
+  const [refined, setRefined] = useState<Refined | null>(null);
+  const [applied, setApplied] = useState<string[]>([]);
+  const noteRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (refined) statusRef.current?.scrollIntoView({ block: "nearest" });
+  }, [refined]);
   const [importing, setImporting] = useState(false);
   const [lookingUp, setLookingUp] = useState<string | null>(null);
   const [choosing, setChoosing] = useState<{ foodId: string; item: FlatMenuItem } | null>(null);
@@ -194,6 +211,9 @@ export function MealScannerSheet({
       setText("");
       setNote("");
       setLastScan(null);
+      setRefining(false);
+      setRefined(null);
+      setApplied([]);
       setPhotos([]);
       setImporting(false);
       setLookingUp(null);
@@ -211,6 +231,8 @@ export function MealScannerSheet({
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       setPhase("loading");
+      setRefining(false);
+      setRefined(null);
       setError(null);
       try {
         const { items, ingredients: ing } = await fn(ctrl.signal);
@@ -258,9 +280,9 @@ export function MealScannerSheet({
     if (photos.length === 0) return;
     haptic("light");
     setLastScan({ kind: "photos" });
-    const context = note.trim() || undefined;
+    const context = [...applied, note.trim()].filter(Boolean).join(", ") || undefined;
     void runAnalyze((signal) => scanImages(photos, { cohereKey, note: context }, signal));
-  }, [photos, runAnalyze, cohereKey, note]);
+  }, [photos, runAnalyze, cohereKey, note, applied]);
 
   const addAngle = () => {
     setMode("photo");
@@ -286,20 +308,56 @@ export function MealScannerSheet({
     [runAnalyze],
   );
 
-  const onRefine = useCallback(() => {
-    if (!lastScan) return;
-    haptic("light");
+  const onRefine = async () => {
     const ctx = note.trim();
-    if (lastScan.kind === "photos") {
-      void runAnalyze((signal) => scanImages(photos, { cohereKey, note: ctx || undefined }, signal));
-    } else {
-      const combined = ctx ? `${lastScan.data}, ${ctx}` : lastScan.data;
-      void runAnalyze((signal) => scanText(combined, { cohereKey }, signal));
+    if (!lastScan || refining || ctx.length < 2) return;
+    haptic("light");
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setRefining(true);
+    setError(null);
+    setRefined(null);
+    try {
+      const reply = await refineScan({
+        items: toRefineItems(foods),
+        note: ctx,
+        ...(lastScan.kind === "photos" ? { images: photos } : { description: lastScan.data }),
+      }, { cohereKey }, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      let result = reply.items.length > 0
+        ? mergeRefined(foods, reply.items, (food) => toEditable(food, menu))
+        : { foods, changes: [] };
+      if (result.changes.length === 0) result = applyPortionNote(foods, ctx);
+      setRefined({ note: ctx, changes: result.changes, before: { foods, ingredients, applied } });
+      if (result.changes.length > 0) {
+        setFoods(result.foods);
+        if (reply.ingredients.length > 0) setIngredients(reply.ingredients);
+        setApplied([...applied, ctx]);
+        setNote("");
+        haptic("medium");
+      }
+    } catch (e) {
+      if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : "Couldn't apply that. Try again.");
+    } finally {
+      if (abortRef.current === ctrl) setRefining(false);
     }
-  }, [lastScan, photos, note, runAnalyze, cohereKey]);
+  };
 
-  const appendContext = (chip: string) =>
-    setNote((prev) => (prev.toLowerCase().includes(chip.toLowerCase()) ? prev : prev.trim() ? `${prev.trim()}, ${chip}` : chip));
+  const undoRefine = () => {
+    if (!refined) return;
+    haptic("light");
+    setFoods(refined.before.foods);
+    setIngredients(refined.before.ingredients);
+    setApplied(refined.before.applied);
+    setNote(refined.note);
+    setRefined(null);
+  };
+
+  const appendContext = (chip: string) => {
+    setNote((prev) => (prev.toLowerCase().includes(chip.trim().toLowerCase()) ? prev : prev.trim() ? `${prev.trim()}, ${chip}` : chip));
+    if (chip.endsWith(" ")) noteRef.current?.focus();
+  };
 
   const onSearch = useCallback(() => {
     const q = searchQ.trim();
@@ -841,39 +899,69 @@ export function MealScannerSheet({
                     <MessageSquarePlus className="size-3.5 text-accent" /> Add context &amp; refine
                   </p>
                   <p className="mt-0.5 text-[11px] text-ink-soft">
-                    Missed an item or portion off? Add a detail and re-scan.
+                    Say what&apos;s missing, wrong, or a different size. Everything else on your list stays as it is.
                   </p>
+                  <div role="status" ref={statusRef} className="scroll-my-4">
+                    {refined && refined.changes.length > 0 && (
+                      <div className="mt-2.5 rounded-[12px] bg-success/15 px-3 py-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="min-w-0 pt-1 text-[12px] font-bold text-ink">Updated for “{refined.note}”</p>
+                          <button onClick={undoRefine} className="shrink-0 px-1.5 py-1 text-[12px] font-bold text-accent-ink underline">Undo</button>
+                        </div>
+                        <ul className="mt-0.5 flex flex-col gap-0.5 pb-1">
+                          {refined.changes.map((change) => (
+                            <li key={`${change.kind}-${change.id}`} className="text-[12px] text-ink">
+                              <b className="font-bold">{CHANGE_LABEL[change.kind]}:</b> {change.name}{change.detail ? ` (${change.detail})` : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {refined && refined.changes.length === 0 && (
+                      <p className="mt-2.5 rounded-[12px] bg-warning/15 px-3 py-2 text-[12px] text-ink">
+                        Nothing changed for “{refined.note}”. Name the food and the amount, like “add 150 g of fries”.
+                      </p>
+                    )}
+                  </div>
                   <input
+                    ref={noteRef}
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") void onRefine(); }}
                     maxLength={160}
-                    placeholder="e.g. add a side of fries, this is a large bowl"
-                    className="mt-2 w-full rounded-[12px] border border-line bg-surface-2 px-3 py-2 text-[13px] text-ink outline-none focus:border-accent"
+                    disabled={refining}
+                    aria-label="What to change"
+                    placeholder="e.g. add a side of fries, no beans, the rice was 2 cups"
+                    className="mt-2 w-full rounded-[12px] border border-line bg-surface-2 px-3 py-2 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-60"
                   />
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {["Larger portion", "Smaller portion", "Add a side", "No oil/butter", "Extra sauce", "Half eaten"].map((chip) => (
+                    {(pantryMode ? ["Add ", "Remove "] : ["Larger portion", "Smaller portion", "Add a side of ", "No oil or butter", "Extra sauce", "Half eaten"]).map((chip) => (
                       <button
                         key={chip}
                         onClick={() => appendContext(chip)}
+                        disabled={refining}
                         className="press rounded-full bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-ink-soft active:bg-surface-3"
                       >
-                        + {chip}
+                        + {chip.trim()}{chip.endsWith(" ") ? "…" : ""}
                       </button>
                     ))}
                   </div>
                   <button
-                    onClick={onRefine}
-                    disabled={!note.trim()}
+                    onClick={() => void onRefine()}
+                    disabled={refining || note.trim().length < 2 || /\b(of|add|remove)$/i.test(note.trim())}
                     className="press mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-[12px] bg-accent py-2 text-[12px] font-bold text-accent-contrast disabled:opacity-50"
                   >
-                    <Sparkles className="size-3.5" /> Refine with this context
+                    {refining
+                      ? <><Loader2 className="size-3.5 animate-spin" /> Updating your list…</>
+                      : <><Sparkles className="size-3.5" /> Refine with this context</>}
                   </button>
                 </div>
               )}
+              <div aria-busy={refining} inert={refining} className={`flex flex-col gap-3 transition-opacity ${refining ? "opacity-50" : ""}`}>
               {foods.map((f) => {
                 if (pantryMode) {
                   return (
-                    <div key={f.id} className="glass-panel flex items-center gap-2 rounded-[16px] p-3">
+                    <div key={f.id} className={`${refined?.changes.some((item) => item.id === f.id) ? "ring-2 ring-success/60" : ""} glass-panel flex items-center gap-2 rounded-[16px] p-3`}>
                       <div className="min-w-0 flex-1">
                         <input
                           value={f.name}
@@ -894,8 +982,12 @@ export function MealScannerSheet({
                 }
                 const m = f.servings;
                 const assessment = assessFood(f);
+                const change = refined?.changes.find((item) => item.id === f.id);
                 return (
-                  <div key={f.id} className="glass-panel rounded-[18px] p-3.5">
+                  <div key={f.id} className={`glass-panel rounded-[18px] p-3.5 ${change ? "ring-2 ring-success/60" : ""}`}>
+                    {change && (
+                      <p className="mb-1 text-[11px] font-bold text-success">{CHANGE_LABEL[change.kind]}{change.detail ? ` · ${change.detail}` : ""}</p>
+                    )}
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <input
@@ -1044,6 +1136,7 @@ export function MealScannerSheet({
                   </div>
                 );
               })}
+              </div>
 
               {!pantryMode && ingredients.length > 0 && (
                 <div className="glass-panel rounded-[16px] p-3.5">
@@ -1063,7 +1156,7 @@ export function MealScannerSheet({
                 <Plus className="size-3.5" /> Add an item manually
               </button>
               <button
-                onClick={() => { setPhase("capture"); setFoods([]); setIngredients([]); setPhotos([]); setError(null); }}
+                onClick={() => { setPhase("capture"); setFoods([]); setIngredients([]); setPhotos([]); setNote(""); setApplied([]); setRefined(null); setError(null); }}
                 className="press flex items-center justify-center gap-1.5 rounded-[14px] bg-surface-2 py-2.5 text-[13px] font-bold text-ink-soft"
               >
                 <RotateCcw className="size-3.5" /> Scan again
@@ -1153,7 +1246,7 @@ export function MealScannerSheet({
         <div className="px-4 pb-[max(env(safe-area-inset-bottom),16px)] pt-3">
           <button
             onClick={pantryMode ? addAllToPantry : logAll}
-            disabled={logging || foods.length === 0}
+            disabled={logging || refining || foods.length === 0}
             className="press flex w-full items-center justify-center gap-2 rounded-[16px] bg-accent py-3.5 text-[15px] font-bold text-accent-contrast disabled:opacity-60"
           >
             {logging

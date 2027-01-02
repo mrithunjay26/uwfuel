@@ -1,14 +1,12 @@
 import { NextResponse } from "next/server";
 import { visionAnalyze, fallbackConfigured, UpstreamError } from "../_vision";
 import { groundFoods } from "../_db";
-import { MAX_PHOTOS, type ScannedFood } from "@/lib/nutrition/scan";
+import { photoProblem, readPhotos } from "../_photos";
+import type { ScannedFood } from "@/lib/nutrition/scan";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-
-const MAX_PHOTO_CHARS = 1_600_000;
-const MAX_TOTAL_CHARS = 4_000_000;
 
 export async function POST(req: Request) {
   let body: { images?: unknown; cohereKey?: unknown; note?: unknown };
@@ -17,9 +15,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "Bad request." }, { status: 400 });
   }
-  const images = Array.isArray(body.images)
-    ? body.images.filter((image): image is string => typeof image === "string" && image.length > 0)
-    : [];
+  const images = readPhotos(body.images);
   const cohereKey = typeof body.cohereKey === "string" && body.cohereKey ? body.cohereKey : undefined;
   const note = typeof body.note === "string" ? body.note.trim().slice(0, 200) : undefined;
   if (!cohereKey && !fallbackConfigured()) {
@@ -31,12 +27,8 @@ export async function POST(req: Request) {
   if (images.length === 0) {
     return NextResponse.json({ error: "Missing photo." }, { status: 400 });
   }
-  if (images.length > MAX_PHOTOS) {
-    return NextResponse.json({ error: `Use up to ${MAX_PHOTOS} photos.` }, { status: 400 });
-  }
-  if (images.some((image) => image.length > MAX_PHOTO_CHARS) || images.reduce((sum, image) => sum + image.length, 0) > MAX_TOTAL_CHARS) {
-    return NextResponse.json({ error: "Those photos are too large. Try fewer or smaller ones." }, { status: 413 });
-  }
+  const problem = photoProblem(images);
+  if (problem) return NextResponse.json({ error: problem.error }, { status: problem.status });
   try {
     const result = await visionAnalyze({ images, cohereKey, note });
     const items: ScannedFood[] = (await groundFoods(result.items, images.length)).map((f) => ({
