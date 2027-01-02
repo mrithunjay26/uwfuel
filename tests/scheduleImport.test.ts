@@ -20,7 +20,9 @@ test("the example shown in the field imports cleanly", () => {
     ["CSE 142", 3, "09:30", "10:20", "KNE 130", "class"],
     ["MATH 126", 2, "13:30", "14:50", "SMI 120", "class"],
     ["Gym", 2, "17:00", "18:00", "IMA", "gym"],
+    ["Yoga", 1, "09:00", "10:00", "Green Lake", "gym"],
   ]);
+  assert.deepEqual([entries[3].lat, entries[3].lng], [47.6801, -122.3286]);
 });
 
 test("common ways of writing a class all work", () => {

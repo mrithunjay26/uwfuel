@@ -35,6 +35,14 @@ function hasEnded(startRaw: string, rule: string, now: Date): boolean {
   return last !== null && last.getTime() < new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
 
+function spotOf(event: string[]): { lat: number; lng: number } | null {
+  const geo = event.find((line) => /^GEO[:;]/.test(line))?.match(/(-?\d+(?:\.\d+)?);(-?\d+(?:\.\d+)?)\s*$/)
+    ?? event.find((line) => line.startsWith("X-APPLE-STRUCTURED-LOCATION"))?.match(/geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  if (!geo) return null;
+  const [lat, lng] = [Number(geo[1]), Number(geo[2])];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat !== 0 || lng !== 0) ? { lat, lng } : null;
+}
+
 export function parseIcsSchedule(text: string, now = new Date()): ClassSchedule {
   const lines = unfold(text);
   const events: string[][] = [];
@@ -53,14 +61,15 @@ export function parseIcsSchedule(text: string, now = new Date()): ClassSchedule 
     const byDay = rule.match(/BYDAY=([^;]+)/)?.[1]?.split(",").map((code) => DAY_CODES[code]).filter(Boolean) ?? [];
     const start = dateOf(startRaw);
     const days = byDay.length ? shiftDays(byDay, startRaw) : start ? [WEEK[start.getDay()]] : [];
+    const spot = spotOf(event);
     const stop: ClassStop = {
       id: valueOf(event, "UID") || `ics-${index}`,
       title: valueOf(event, "SUMMARY") || "Class",
       building_label: valueOf(event, "LOCATION") || "Location TBD",
       start_time: timeOf(startRaw),
       end_time: timeOf(endRaw),
-      lat: null,
-      lng: null,
+      lat: spot?.lat ?? null,
+      lng: spot?.lng ?? null,
       source: "ics",
     };
     if (!stop.start_time || !stop.end_time) return;

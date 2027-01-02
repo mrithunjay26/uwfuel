@@ -1,22 +1,25 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Building2, CalendarPlus, Check, ChevronDown, ChevronUp, Copy, MapPin, Plus, Repeat, Route,
-  Search, Star, Trash2, X,
+  Star, Trash2, X,
 } from "lucide-react";
 import { useUserDb } from "@/lib/hooks/useUserDb";
 import { Portal } from "@/components/ui/Portal";
 import { saveClassSchedule, saveSavedPlace, deleteSavedPlace } from "@/lib/db/userDb";
 import { useSavedPlaces, type SavedPlaceEntry } from "@/lib/hooks/useSavedPlaces";
+import { PlacePicker, type PlaceOption } from "@/components/app/PlacePicker";
 import { ClassLocationPicker } from "@/components/app/ClassLocationPicker";
 import { DayRouteMap, type DayRoutePoint } from "@/components/app/DayRouteMap";
 import { CAMPUS_BUILDINGS, resolveCampusPlace } from "@/lib/campus/buildings";
 import { haptic } from "@/lib/utils/haptics";
 import { ScheduleCleanupSheet } from "@/components/app/ScheduleCleanupSheet";
+import { ScheduleLocationsSheet } from "@/components/app/ScheduleLocationsSheet";
 import { ScheduleImportSheet, type ScheduleImport } from "@/components/app/ScheduleImportSheet";
 import { fmtTime, toMinutes } from "@/lib/schedule/dayPlan";
 import { activeQuarter, isClassStop, quarterLabel, removeGroups, scheduleGroups } from "@/lib/schedule/quarters";
+import { DROPPED_PIN, isOnline, placeGroups, unplacedGroups, type Pin } from "@/lib/schedule/locations";
 import { WEEK_ORDER, applyImport } from "@/lib/schedule/textImport";
 import { useSheetDrag } from "@/lib/hooks/useSheetDrag";
 import { DragHandle } from "@/components/ui/DragHandle";
@@ -60,14 +63,6 @@ const SCHEDULE_TAGS: { id: ScheduleTag; label: string; icon: string }[] = [
   { id: "study", label: "Study", icon: "📚" },
   { id: "other", label: "Other", icon: "📌" },
 ];
-
-interface PlaceOption {
-  label: string;
-  lat: number | null;
-  lng: number | null;
-  origin: "saved" | "schedule" | "campus";
-  savedId?: string;
-}
 
 function newStop(): DraftStop {
   return {
@@ -156,6 +151,7 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
   const [editingId,  setEditingId]  = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(startImport);
   const [cleanOpen,  setCleanOpen]  = useState(false);
+  const [placeOpen,  setPlaceOpen]  = useState(false);
   const [notice,     setNotice]     = useState<{ text: string; before: ClassSchedule } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -206,7 +202,7 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
       const key = b.name.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ label: b.name, lat: b.lat, lng: b.lng, origin: "campus" });
+      out.push({ label: b.name, lat: b.lat, lng: b.lng, origin: "campus", search: [b.code, ...(b.aliases ?? [])].join(" ").toLowerCase() });
     }
     return out;
   }, [savedPlaces, schedule]);
@@ -248,7 +244,7 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
 
   function applyPlace(id: string, place: PlaceOption) {
     mutateDay(activeDay, (list) =>
-      list.map((s) => (s.id === id ? { ...s, building_label: place.label, lat: place.lat, lng: place.lng } : s)));
+      list.map((s) => (s.id === id ? { ...s, building_label: place.label || s.building_label.trim() || DROPPED_PIN, lat: place.lat, lng: place.lng } : s)));
     setPickerId(null);
     haptic("light");
   }
@@ -328,11 +324,23 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
     if (await persist(toSchedule(schedule))) onClose();
   }
 
-  async function runImport({ entries, mode, quarter }: ScheduleImport): Promise<boolean> {
+  async function rememberPlaces(pins: Pin[]) {
+    if (!handle) return;
+    const latest = new Map(pins.filter((pin) => pin.label && pin.label !== DROPPED_PIN).map((pin) => [pin.label.toLowerCase(), pin]));
+    await Promise.all([...latest].map(async ([key, pin]) => {
+      const old = savedPlaces.filter((place) => place.label.toLowerCase() === key);
+      if (old.some((place) => place.lat === pin.lat && place.lng === pin.lng)) return;
+      await saveSavedPlace(handle.db, handle.uid, { label: pin.label, lat: pin.lat, lng: pin.lng });
+      await Promise.all(old.map((place) => deleteSavedPlace(handle.db, handle.uid, place.id)));
+    })).catch(() => {});
+  }
+
+  async function runImport({ entries, mode, quarter, pins }: ScheduleImport): Promise<boolean> {
     const before = toSchedule(schedule);
     const next = applyImport(before, entries, { mode, quarter, savedPlaces });
     const saved = await persist(next);
     if (saved) {
+      await rememberPlaces(pins);
       haptic("success");
       setNotice({ text: `Your ${quarterLabel(quarter)} week is saved.`, before });
       if (!next[activeDay]) setActiveDay(WEEK_ORDER.find((day) => next[day]) ?? activeDay);
@@ -352,11 +360,26 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
     return saved;
   }
 
+  async function setLocations(keys: string[], pin: Pin): Promise<boolean> {
+    const before = toSchedule(schedule);
+    const chosen = missing.filter((group) => keys.includes(group.key));
+    const next = placeGroups(before, keys, pin);
+    const saved = await persist(next);
+    if (saved) {
+      await rememberPlaces(chosen.filter((group) => group.label).map((group) => ({ ...pin, label: group.label })));
+      haptic("success");
+      setNotice({ text: `Location saved for ${chosen.length === 1 ? chosen[0].title : `${chosen.length} classes`}.`, before });
+      if (unplacedGroups(next).length === 0) setPlaceOpen(false);
+    } else setPlaceOpen(false);
+    return saved;
+  }
+
   async function undo() {
     if (notice && await persist(notice.before)) setNotice(null);
   }
 
   const saved = toSchedule(schedule);
+  const missing = unplacedGroups(saved);
   const past = scheduleGroups(saved, activeQuarter()).filter((group) => group.kind === "past");
   const totalStops = (Object.keys(schedule) as Weekday[])
     .reduce((n, d) => n + schedule[d].filter((s) => s.building_label.trim() || s.title.trim()).length, 0);
@@ -419,6 +442,16 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
           </button>
         )}
 
+        {missing.length > 0 && (
+          <button onClick={() => setPlaceOpen(true)} className="press mb-3 flex w-full items-center gap-2 rounded-[12px] bg-warning/15 px-3 py-2.5 text-left text-[12px] font-semibold text-ink">
+            <MapPin className="size-4 shrink-0 text-warning" />
+            <span className="min-w-0 flex-1">
+              {missing.length === 1 ? `${missing[0].title} needs a location.` : `${missing.length} stops need a location.`}{" "}
+              <span className="font-bold text-accent-ink underline">{missing.length === 1 ? "Add it" : "Add them"}</span>
+            </span>
+          </button>
+        )}
+
         <div className="flex gap-2">
           <button
             onClick={() => setImportOpen(true)}
@@ -468,8 +501,8 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13.5px] font-bold text-ink">{stop.title || stop.building_label || "Untitled"}</span>
-                        <span className={`block truncate text-[11px] ${hasPin ? "text-ink-soft" : "text-warning"}`}>
-                          {stop.building_label || "No building"}{hasPin ? "" : " · not pinned"}
+                        <span className={`block truncate text-[11px] ${hasPin || isOnline(stop.building_label) ? "text-ink-soft" : "text-warning"}`}>
+                          {stop.building_label || "No building"}{hasPin || isOnline(stop.building_label) ? "" : " · needs a location"}
                         </span>
                       </span>
                       <ChevronDown className="size-4 shrink-0 text-ink-faint" />
@@ -718,10 +751,18 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
       <ScheduleImportSheet
         open={importOpen}
         existing={saved}
-        savedLabels={savedPlaces.map((place) => place.label.toLowerCase())}
+        placeOptions={placeOptions}
         saving={saving}
         onClose={() => setImportOpen(false)}
         onImport={runImport}
+      />
+      <ScheduleLocationsSheet
+        open={placeOpen}
+        groups={missing}
+        placeOptions={placeOptions}
+        saving={saving}
+        onClose={() => setPlaceOpen(false)}
+        onSave={setLocations}
       />
       <ScheduleCleanupSheet
         open={cleanOpen}
@@ -731,83 +772,5 @@ function ScheduleEditor({ initial, onClose, startImport = false }: Omit<ClassSch
         onDelete={runCleanup}
       />
     </Portal>
-  );
-}
-
-const ORIGIN_LABEL: Record<PlaceOption["origin"], string> = {
-  saved: "Saved",
-  schedule: "In your week",
-  campus: "UW buildings",
-};
-
-function PlacePicker({
-  options,
-  onPick,
-  onManual,
-}: {
-  options: PlaceOption[];
-  onPick: (p: PlaceOption) => void;
-  onManual: (text: string) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { inputRef.current?.focus(); }, []);
-
-  const q = query.trim().toLowerCase();
-  const matches = useMemo(() => {
-    const list = q ? options.filter((o) => o.label.toLowerCase().includes(q)) : options;
-    return list.slice(0, 40);
-  }, [options, q]);
-
-  const groups: PlaceOption["origin"][] = ["saved", "schedule", "campus"];
-
-  return (
-    <div className="mt-2 rounded-[12px] border border-line bg-surface p-2">
-      <div className="relative">
-        <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-faint" />
-        <input
-          ref={inputRef}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search buildings or saved places…"
-          className="w-full rounded-[10px] border border-line bg-surface-2 py-2 pl-8 pr-3 text-[13px] text-ink outline-none focus:border-accent"
-        />
-      </div>
-
-      <div className="thin-scrollbar mt-2 max-h-[190px] overflow-y-auto">
-        {matches.length === 0 ? (
-          <button
-            onClick={() => onManual(query.trim())}
-            disabled={!query.trim()}
-            className="press w-full rounded-[10px] bg-surface-2 px-3 py-2 text-left text-[12px] font-semibold text-ink disabled:opacity-40"
-          >
-            Use “{query.trim() || "…"}” as a custom place
-          </button>
-        ) : (
-          groups.map((origin) => {
-            const rows = matches.filter((m) => m.origin === origin);
-            if (rows.length === 0) return null;
-            return (
-              <div key={origin} className="mb-1.5">
-                <p className="px-1 py-1 text-[9px] font-bold uppercase tracking-wide text-ink-faint">{ORIGIN_LABEL[origin]}</p>
-                {rows.map((p, i) => (
-                  <button
-                    key={`${origin}-${i}`}
-                    onClick={() => onPick(p)}
-                    className="press flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left hover:bg-surface-2"
-                  >
-                    {origin === "saved"
-                      ? <Star className="size-3.5 shrink-0 fill-current text-accent" />
-                      : <Building2 className="size-3.5 shrink-0 text-ink-faint" />}
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-ink">{p.label}</span>
-                    {p.lat != null && <MapPin className="size-3 shrink-0 text-success" />}
-                  </button>
-                ))}
-              </div>
-            );
-          })
-        )}
-      </div>
-    </div>
   );
 }

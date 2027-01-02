@@ -1,12 +1,14 @@
 import { resolveCampusPlace } from "@/lib/campus/buildings";
 import type { ClassSchedule, ClassStop, ScheduleTag, Weekday } from "@/lib/db/types";
 import { fmtTime, toMinutes } from "@/lib/schedule/dayPlan";
+import { DROPPED_PIN, NO_BUILDING, findCoordinates } from "@/lib/schedule/locations";
 import { isClassStop } from "@/lib/schedule/quarters";
 
 export const SCHEDULE_EXAMPLE = [
   "CSE 142, MWF, 9:30-10:20, KNE 130",
   "MATH 126, TTh, 1:30-2:50 PM, SMI 120",
   "Gym, Mon/Wed, 5-6 PM, IMA, gym",
+  "Yoga, Sat, 9-10 AM, Green Lake, 47.6801, -122.3286, gym",
 ].join("\n");
 
 export interface ScheduleEntry {
@@ -16,6 +18,8 @@ export interface ScheduleEntry {
   end_time: string;
   building_label: string;
   tag: ScheduleTag;
+  lat?: number;
+  lng?: number;
 }
 
 export interface ScheduleProblem {
@@ -176,9 +180,11 @@ export function parseScheduleText(text: string): ParsedScheduleText {
   let heading: Weekday[] = [];
 
   text.split(/\r?\n/).forEach((raw, index) => {
-    let line = raw.replace(/[\t|;]/g, ",").replace(/^\s*[-*\u2022]\s+/, "").trim();
-    if (!line.replace(/,/g, "").trim()) return;
+    const spot = findCoordinates(raw);
+    let line = spot.rest.replace(/[\t|;]/g, ",").replace(/^\s*[-*\u2022]\s+/, "").trim();
+    if (!raw.replace(/[,\t|;]/g, "").trim()) return;
     const fail = (reason: string) => { problems.push({ line: index + 1, text: raw.trim(), reason }); };
+    if (spot.kind === "invalid") { fail(spot.reason); return; }
 
     const alone = parseDays(line);
     if (alone) { heading = alone; return; }
@@ -217,8 +223,9 @@ export function parseScheduleText(text: string): ParsedScheduleText {
       days,
       start_time: clock(range.start),
       end_time: clock(range.end),
-      building_label: NO_PLACE.test(label) ? "" : label,
+      building_label: (NO_PLACE.test(label) ? "" : label) || (spot.kind === "found" ? spot.name : ""),
       tag,
+      ...(spot.kind === "found" ? { lat: spot.lat, lng: spot.lng } : {}),
     });
   });
 
@@ -238,7 +245,7 @@ export function scheduleToText(schedule: ClassSchedule): string {
   const lines = new Map<string, { stop: ClassStop; days: Weekday[] }>();
   for (const day of WEEK_ORDER) {
     for (const stop of schedule[day] ?? []) {
-      const key = [stop.title, stop.start_time, stop.end_time, stop.building_label].join("|");
+      const key = [stop.title, stop.start_time, stop.end_time, stop.building_label, stop.lat, stop.lng].join("|");
       const line = lines.get(key) ?? { stop, days: [] };
       if (!line.days.includes(day)) line.days.push(day);
       lines.set(key, line);
@@ -246,6 +253,7 @@ export function scheduleToText(schedule: ClassSchedule): string {
   }
   return [...lines.values()].map(({ stop, days }) => [
     clean(stop.title || "Class"), daysLabel(days), timeLabel(stop), clean(stop.building_label) || "TBA",
+    ...(stop.lat != null && stop.lng != null ? [`${stop.lat.toFixed(6)}, ${stop.lng.toFixed(6)}`] : []),
   ].join(", ")).join("\n");
 }
 
@@ -263,10 +271,18 @@ export function applyImport(existing: ClassSchedule | null, entries: ScheduleEnt
     const stops = (existing?.[day] ?? []).filter((stop) => options.mode === "add" || !isClassStop(stop));
     for (const entry of entries) {
       if (!entry.days.includes(day)) continue;
-      const label = entry.building_label || "Location TBD";
-      if (stops.some((stop) => stop.title === entry.title && stop.start_time === entry.start_time && stop.building_label === label)) continue;
+      const typed = entry.lat != null && entry.lng != null ? { lat: entry.lat, lng: entry.lng } : null;
+      const label = entry.building_label || (typed ? DROPPED_PIN : NO_BUILDING);
       const saved = options.savedPlaces?.find((place) => place.lat !== null && place.label.toLowerCase() === label.toLowerCase());
-      const place = saved ?? resolveCampusPlace(entry.building_label);
+      const place = typed ?? saved ?? resolveCampusPlace(entry.building_label);
+      const match = stops.findIndex((stop) => stop.title === entry.title && stop.start_time === entry.start_time
+        && (stop.building_label === label || stop.building_label === NO_BUILDING));
+      if (match !== -1) {
+        if (place && (typed || stops[match].lat == null)) {
+          stops[match] = { ...stops[match], building_label: label, lat: place.lat, lng: place.lng };
+        }
+        continue;
+      }
       stops.push({
         id: newId(),
         title: entry.title,
